@@ -1,5 +1,5 @@
 import { enforceDomainLimit, enforceIpLimits, hashIp, LIMITS } from './limits.js';
-import type { Resolver, SafeFetch } from './safe-fetch.js';
+import type { PublicAddress, Resolver, SafeFetch } from './safe-fetch.js';
 import { resolvePublicAddresses } from './safe-fetch.js';
 import type { Store } from './store.js';
 import { normalizeTarget } from './target.js';
@@ -22,6 +22,12 @@ export interface ToolContext {
   /** Hostname normalizado e já validado. */
   target: string;
   registrableDomain: string;
+  /**
+   * Endereços A/AAAA do alvo, JÁ validados como públicos pelo pipeline (nenhum privado, loopback ou reservado).
+   * Runners que abrem conexões próprias (ex.: TLS) devem conectar SÓ a estes IPs, mantendo o nome no SNI.
+   * Vazio quando o runner declara `connectsToTarget: false`.
+   */
+  addresses: readonly PublicAddress[];
   /**
    * Único jeito permitido de acessar o alvo: SSRF-safe, com redirects revalidados.
    * Já vem ligado ao `signal` do prazo total: estourado o prazo, para de abrir conexões e derruba a em curso.
@@ -254,13 +260,14 @@ export async function handleToolRequest(
     // A pré-validação de DNS e o runner dividem o MESMO prazo total (12 s) e o mesmo cancelamento.
     const output = await runWithDeadline(async (signal) => {
       // Falha cedo e com a mensagem certa (404/422) antes de gastar o runner. Erros daqui saem na hora.
-      if (runner.connectsToTarget !== false) await resolvePublicAddresses(deps.resolve, target.hostname);
+      const addresses = runner.connectsToTarget !== false ? await resolvePublicAddresses(deps.resolve, target.hostname) : [];
       // dns.lookup não é cancelável: se terminou depois do prazo, o 504 já foi enviado e o runner nem começa.
       if (signal.aborted) throw new ToolError('target_timeout');
       return runner({
         tool,
         target: target.hostname,
         registrableDomain: target.registrableDomain,
+        addresses,
         fetch: (url, options) => deps.safeFetch(url, { ...options, signal }),
         signal,
         now: deps.now,

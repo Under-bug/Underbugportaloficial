@@ -167,6 +167,77 @@ describe('safeFetch: destino da URL', () => {
   }
 });
 
+describe('safeFetch: followRedirects (opção explícita; o padrão continua seguindo)', () => {
+  const redirecting = (location: string) =>
+    makeTransport((request) =>
+      request.url.hostname === 'a.com.br' ? { status: 301, headers: { location } } : { status: 200 },
+    );
+
+  it('padrão e followRedirects:true continuam seguindo o redirect (comportamento preservado)', async () => {
+    for (const options of [undefined, {}, { followRedirects: true }]) {
+      const { resolve } = makeResolver({ 'a.com.br': [PUBLIC_IP], 'b.com.br': [OTHER_PUBLIC_IP] });
+      const { transport, requests } = redirecting('https://b.com.br/final');
+      const result = await createSafeFetch({ resolve, transport })('https://a.com.br/', options);
+      assert.equal(result.status, 200);
+      assert.equal(result.url, 'https://b.com.br/final');
+      assert.equal(requests.length, 2);
+    }
+  });
+
+  it('followRedirects:false devolve o 3xx com Location e NÃO conecta nem resolve o destino', async () => {
+    const { resolve, calls } = makeResolver({ 'a.com.br': [PUBLIC_IP], 'b.com.br': [OTHER_PUBLIC_IP] });
+    const { transport, requests } = redirecting('https://b.com.br/final');
+    const result = await createSafeFetch({ resolve, transport })('https://a.com.br/', { followRedirects: false });
+    assert.equal(result.status, 301);
+    assert.equal(result.headers.location, 'https://b.com.br/final');
+    assert.equal(result.url, 'https://a.com.br/');
+    assert.deepEqual(result.redirects, []);
+    assert.equal(requests.length, 1, 'uma única conexão');
+    assert.deepEqual(calls, ['a.com.br'], 'o destino do redirect nem é resolvido');
+  });
+
+  it('followRedirects:false vale para todos os 3xx (301, 302, 303, 307, 308)', async () => {
+    for (const status of [301, 302, 303, 307, 308]) {
+      const { resolve } = makeResolver({ 'a.com.br': [PUBLIC_IP] });
+      const { transport, requests } = makeTransport(() => ({ status, headers: { location: 'https://interno.test/' } }));
+      const result = await createSafeFetch({ resolve, transport })('http://a.com.br/', { followRedirects: false });
+      assert.equal(result.status, status);
+      assert.equal(requests.length, 1);
+    }
+  });
+
+  it('followRedirects:false não relaxa o anti-SSRF do PRIMEIRO destino (IP privado, porta, esquema)', async () => {
+    const { resolve } = makeResolver({ 'a.com.br': ['10.0.0.9'] });
+    const { transport, requests } = makeTransport(() => ({}));
+    const safeFetch = createSafeFetch({ resolve, transport });
+    await assertToolError(safeFetch('http://a.com.br/', { followRedirects: false }), 'private_target');
+    await assertToolError(safeFetch('http://a.com.br:8080/', { followRedirects: false }), 'blocked_destination');
+    await assertToolError(safeFetch('ftp://a.com.br/', { followRedirects: false }), 'blocked_destination');
+    await assertToolError(safeFetch('http://127.0.0.1/', { followRedirects: false }), 'blocked_destination');
+    assert.equal(requests.length, 0);
+  });
+
+  it('followRedirects:false mantém o respeito ao sinal de abort', async () => {
+    const { resolve } = makeResolver({ 'a.com.br': [PUBLIC_IP] });
+    const { transport, requests } = makeTransport(() => ({}));
+    const controller = new AbortController();
+    controller.abort();
+    await assertToolError(
+      createSafeFetch({ resolve, transport })('http://a.com.br/', { followRedirects: false, signal: controller.signal }),
+      'target_timeout',
+    );
+    assert.equal(requests.length, 0);
+  });
+
+  it('resposta que não é redirect volta igual com followRedirects:false', async () => {
+    const { resolve } = makeResolver({ 'a.com.br': [PUBLIC_IP] });
+    const { transport } = makeTransport(() => ({ status: 200, headers: { 'x-a': '1' } }));
+    const result = await createSafeFetch({ resolve, transport })('http://a.com.br/', { followRedirects: false });
+    assert.equal(result.status, 200);
+    assert.equal(result.headers['x-a'], '1');
+  });
+});
+
 describe('safeFetch: redirects', () => {
   it('segue redirect para outro domínio público, revalidando e conectando ao IP do novo destino', async () => {
     const { resolve, calls } = makeResolver({ 'a.com.br': [PUBLIC_IP], 'b.com.br': [OTHER_PUBLIC_IP] });

@@ -45,6 +45,12 @@ export interface SafeFetchOptions {
    * redirect é iniciado, e a requisição em curso é derrubada pelo transporte.
    */
   signal?: AbortSignal;
+  /**
+   * Padrão `true` (comportamento de sempre: até 5 redirecionamentos, cada um revalidado). Com `false`, só o PRIMEIRO
+   * destino é consultado (com todas as checagens anti-SSRF) e a resposta, inclusive um 3xx com `Location`, volta como
+   * está: nenhum redirecionamento é seguido nem resolvido.
+   */
+  followRedirects?: boolean;
 }
 
 export interface SafeFetchResult {
@@ -197,7 +203,7 @@ export function createSafeFetch(deps: { resolve: Resolver; transport: Transport 
 
       const location = response.headers.location;
       const locationValue = Array.isArray(location) ? location[0] : location;
-      if (REDIRECT_STATUSES.has(response.status) && locationValue) {
+      if (options.followRedirects !== false && REDIRECT_STATUSES.has(response.status) && locationValue) {
         if (hop === MAX_REDIRECTS) throw new ToolError('blocked_destination');
         let next: URL;
         try {
