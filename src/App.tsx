@@ -12,13 +12,17 @@ import TermosView from './views/TermosView';
 import ParceirosView from './views/ParceirosView';
 import CarreiraView from './views/CarreiraView';
 import FerramentasView from './views/FerramentasView';
-import { ViewName, PlatformId, ServiceId } from './types';
+import NaoEncontradoView from './views/NaoEncontradoView';
+import EmDesenvolvimentoView from './views/EmDesenvolvimentoView';
+import { PlatformId, ServiceId } from './types';
+import { useRouter, platformPath, servicePath, isProductionHost, SHELL_VIEWS } from './router';
 import { motion, AnimatePresence } from 'motion/react';
 
 export default function App() {
-  const [currentView, setCurrentView] = useState<ViewName>('home');
-  const [selectedPlatformId, setSelectedPlatformId] = useState<PlatformId>('secmaturity');
-  const [selectedServiceId, setSelectedServiceId] = useState<ServiceId>('pentest');
+  const { route, navigate: setCurrentView, navigateTo } = useRouter();
+  const currentView = route.view;
+  const selectedPlatformId: PlatformId = route.platformId ?? 'secmaturity';
+  const selectedServiceId: ServiceId = route.serviceId ?? 'pentest';
   const [scrollProgress, setScrollProgress] = useState(0);
   
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -46,7 +50,7 @@ export default function App() {
       window.removeEventListener('scroll', handleScroll);
       clearTimeout(timeoutId);
     };
-  }, [currentView]);
+  }, [route.path]);
 
   React.useEffect(() => {
     const root = document.documentElement;
@@ -58,17 +62,17 @@ export default function App() {
     localStorage.setItem('underbug-theme', theme);
   }, [theme]);
 
-  const handleNavigateToPlatform = (id: PlatformId) => {
-    setSelectedPlatformId(id);
-    setCurrentView('plataforma');
-  };
+  const handleNavigateToPlatform = (id: PlatformId) => navigateTo(platformPath(id));
 
-  const handleNavigateToService = (id: ServiceId) => {
-    setSelectedServiceId(id);
-    setCurrentView('servicos');
-  };
+  const handleNavigateToService = (id: ServiceId) => navigateTo(servicePath(id));
 
   const renderActiveView = () => {
+    // Shells de desenvolvimento nunca aparecem no site de produção.
+    if (SHELL_VIEWS.includes(currentView)) {
+      return isProductionHost(window.location.hostname)
+        ? <NaoEncontradoView onNavigate={setCurrentView} />
+        : <EmDesenvolvimentoView path={route.path} onNavigate={setCurrentView} />;
+    }
     switch (currentView) {
       case 'home':
         return (
@@ -109,13 +113,7 @@ export default function App() {
       case 'termos':
         return <TermosView onNavigate={setCurrentView} />;
       default:
-        return (
-          <HomeView
-            onNavigate={setCurrentView}
-            onSelectPlatform={handleNavigateToPlatform}
-            onSelectService={handleNavigateToService}
-          />
-        );
+        return <NaoEncontradoView onNavigate={setCurrentView} />;
     }
   };
 
@@ -145,7 +143,7 @@ export default function App() {
       <main className="flex-grow w-full relative z-10" id="main-content-layout">
         <AnimatePresence mode="wait">
           <motion.div
-            key={currentView}
+            key={route.path}
             initial={{ opacity: 0, y: 15 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -15 }}

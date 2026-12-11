@@ -1,4 +1,6 @@
-export type ViewName = 'home' | 'plataforma' | 'servicos' | 'conteudo' | 'sobre' | 'contato' | 'politica' | 'termos' | 'parceiros' | 'carreira' | 'ferramentas';
+export type ViewName = 'home' | 'plataforma' | 'servicos' | 'conteudo' | 'sobre' | 'contato' | 'politica' | 'termos' | 'parceiros' | 'carreira' | 'ferramentas'
+  // Telas da V2 ainda sem implementação (renderizam um shell de desenvolvimento) e a 404.
+  | 'solucoes' | 'pilar' | 'pacotes' | 'pequenos-negocios' | 'artigo' | 'nao-encontrado';
 
 export type PlatformId = 'secmaturity' | 'explainer' | 'recondark' | 'vulnscan';
 
