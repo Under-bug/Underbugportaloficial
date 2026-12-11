@@ -115,7 +115,7 @@ export default function App() {
       case 'carreira':
         return <CarreiraView navigateTo={navigateTo} />;
       case 'ferramentas':
-        return <FerramentasView onNavigate={setCurrentView} />;
+        return <FerramentasView navigateTo={navigateTo} />;
       case 'politica':
         return <PoliticaView navigateTo={navigateTo} />;
       case 'termos':
