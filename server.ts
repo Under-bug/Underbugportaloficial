@@ -4,6 +4,7 @@ import dotenv from "dotenv";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import { createToolHandler } from "./server-lib/tools/http.js";
+import { createLeadHandler } from "./server-lib/lead/http.js";
 
 dotenv.config();
 
@@ -201,6 +202,9 @@ app.post("/api/chat", async (req, res) => {
 
 // API das ferramentas gratuitas (mesmo núcleo dos handlers em api/tools/*)
 app.all("/api/tools/:tool", createToolHandler());
+
+// Relatório por e-mail (desligado por padrão; ver server-lib/lead/config.ts)
+app.all("/api/lead", createLeadHandler());
 
 // Serve frontend assets and hook dev middleware
 async function setupServer() {

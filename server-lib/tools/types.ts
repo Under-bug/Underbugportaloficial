@@ -65,7 +65,15 @@ export type ToolErrorCode =
   | 'rate_limited_domain'
   | 'service_unavailable'
   | 'invalid_result'
-  | 'internal_error';
+  | 'internal_error'
+  // Relatório por e-mail (server-lib/lead)
+  | 'report_disabled'
+  | 'invalid_lead'
+  | 'consent_required'
+  | 'notice_outdated'
+  | 'result_expired'
+  | 'rate_limited_report'
+  | 'report_failed';
 
 export interface ToolErrorBody {
   error: {
@@ -129,6 +137,16 @@ export const ERROR_CATALOG: Record<ToolErrorCode, { status: number; message: str
   },
   invalid_result: { status: 502, message: 'Não foi possível concluir a verificação.' },
   internal_error: { status: 500, message: 'Erro interno. Tente novamente em instantes.' },
+  report_disabled: { status: 503, message: 'O envio do relatório por e-mail não está disponível no momento.' },
+  invalid_lead: { status: 400, message: 'Confira o nome e o e-mail informados e tente de novo.' },
+  consent_required: { status: 400, message: 'Para receber o relatório por e-mail, é preciso marcar a autorização.' },
+  notice_outdated: { status: 409, message: 'O aviso de privacidade foi atualizado. Recarregue a página e tente de novo.' },
+  result_expired: { status: 409, message: 'O resultado deste teste expirou. Refaça o teste e peça o relatório em seguida.' },
+  rate_limited_report: {
+    status: 429,
+    message: 'Você pediu relatórios demais em pouco tempo. Tente novamente mais tarde.',
+  },
+  report_failed: { status: 502, message: 'Não conseguimos enviar o relatório agora. Tente novamente mais tarde.' },
 };
 
 export class ToolError extends Error {

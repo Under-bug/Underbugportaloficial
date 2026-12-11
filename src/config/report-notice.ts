@@ -1,0 +1,28 @@
+/**
+ * Aviso e texto de consentimento do relatório por e-mail.
+ *
+ * ESTE ARQUIVO NÃO CONTÉM TEXTO LEGAL DE PROPÓSITO. Enquanto `REPORT_NOTICE` for null, o recurso fica desligado na tela
+ * (nem o botão de pedir relatório aparece), mesmo com VITE_REPORT_EMAIL_ENABLED=true.
+ *
+ * Para ligar: o jurídico fornece o texto aprovado (finalidade, dados enviados ao HubSpot e ao e-mail, retenção,
+ * como revogar, operadores/transferências) e este objeto é preenchido num PR próprio, com uma nova `version`.
+ * O servidor só aceita pedidos feitos com a versão igual à de REPORT_NOTICE_VERSION.
+ */
+
+export interface ReportNoticeLayer {
+  title: string;
+  body: string;
+}
+
+export interface ReportNotice {
+  /** Identifica a versão exibida; é gravada junto com o consentimento. Máx. 40 caracteres. */
+  version: string;
+  /** Texto do checkbox (ação específica: pedir ESTE relatório). Opcional, sempre desmarcado. */
+  checkboxLabel: string;
+  /** 1ª camada: resumo curto, sempre visível ao lado do checkbox. */
+  summary: string;
+  /** Camadas seguintes: detalhes que o visitante abre se quiser. */
+  layers: ReportNoticeLayer[];
+}
+
+export const REPORT_NOTICE: ReportNotice | null = null;

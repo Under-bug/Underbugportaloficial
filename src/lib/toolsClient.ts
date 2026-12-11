@@ -98,7 +98,7 @@ export function parseToolResult(body: unknown, expectedTool: ToolId): ToolResult
   return body as unknown as ToolResult;
 }
 
-function parseError(status: number, body: unknown): ToolClientError {
+export function parseError(status: number, body: unknown): ToolClientError {
   const error = isRecord(body) && isRecord(body.error) ? body.error : null;
   const code = typeof error?.code === 'string' ? error.code : 'invalid_response';
   const message =
