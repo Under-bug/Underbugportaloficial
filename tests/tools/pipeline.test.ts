@@ -314,8 +314,10 @@ describe('contrato e erros gerais', () => {
 
   it('o runner recebe só o hostname normalizado, o domínio registrável e o fetch seguro', async () => {
     let received: Record<string, unknown> | undefined;
-    const safeFetch = async () => {
-      throw new Error('não usado');
+    let seenSignal: AbortSignal | undefined;
+    const safeFetch = async (_url: string, options?: { signal?: AbortSignal }) => {
+      seenSignal = options?.signal;
+      return { url: 'https://x.com.br/', status: 200, headers: {}, body: new Uint8Array(), truncated: false, redirects: [] };
     };
     const { deps } = makeDeps(clock(), {
       safeFetch,
@@ -330,7 +332,10 @@ describe('contrato e erros gerais', () => {
     assert.equal(received?.target, 'www.exemplo.com.br');
     assert.equal(received?.registrableDomain, 'exemplo.com.br');
     assert.equal(received?.tool, 'domain');
-    assert.equal(received?.fetch, safeFetch);
+    // O fetch entregue ao runner já vem ligado ao sinal do prazo total.
+    assert.ok(received?.signal instanceof AbortSignal);
+    await (received?.fetch as (url: string) => Promise<unknown>)('https://x.com.br/');
+    assert.equal(seenSignal, received?.signal);
   });
 
   it('prazo total estourado: 504 target_timeout', async () => {

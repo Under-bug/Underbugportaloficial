@@ -9,6 +9,12 @@ import type { Transport } from './safe-fetch.js';
  */
 export const nodeTransport: Transport = (request) =>
   new Promise((resolve, reject) => {
+    const abortError = () => Object.assign(new Error('aborted'), { code: 'ABORT_ERR' });
+    if (request.signal?.aborted) {
+      reject(abortError());
+      return;
+    }
+
     const isHttps = request.url.protocol === 'https:';
     const client = isHttps ? https : http;
     const port = request.url.port ? Number(request.url.port) : isHttps ? 443 : 80;
@@ -18,7 +24,15 @@ export const nodeTransport: Transport = (request) =>
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      request.signal?.removeEventListener('abort', onAbort);
       action();
+    };
+
+    // Prazo total estourado: derruba a conexão e rejeita, sem esperar o tempo limite próprio da requisição.
+    const onAbort = () => {
+      const error = abortError();
+      req.destroy(error);
+      finish(() => reject(error));
     };
 
     const req = client.request(
@@ -77,5 +91,6 @@ export const nodeTransport: Transport = (request) =>
     }, request.timeoutMs);
 
     req.on('error', (error) => finish(() => reject(error)));
+    request.signal?.addEventListener('abort', onAbort, { once: true });
     req.end();
   });

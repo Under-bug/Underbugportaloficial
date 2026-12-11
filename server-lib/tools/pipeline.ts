@@ -22,8 +22,13 @@ export interface ToolContext {
   /** Hostname normalizado e já validado. */
   target: string;
   registrableDomain: string;
-  /** Único jeito permitido de acessar o alvo: SSRF-safe, com redirects revalidados. */
+  /**
+   * Único jeito permitido de acessar o alvo: SSRF-safe, com redirects revalidados.
+   * Já vem ligado ao `signal` do prazo total: estourado o prazo, para de abrir conexões e derruba a em curso.
+   */
   fetch: SafeFetch;
+  /** Abortado quando o prazo total (12 s) estoura. Runners devem respeitá-lo em qualquer trabalho próprio. */
+  signal: AbortSignal;
   now: () => Date;
 }
 
@@ -176,9 +181,18 @@ async function writeCache(store: Store, key: string, result: ToolResult): Promis
   }
 }
 
-function runWithDeadline<T>(task: Promise<T>, ms: number): Promise<T> {
+/**
+ * Roda a tarefa com prazo. Ao estourar, ABORTA o sinal (cancela transporte e próximos saltos) e rejeita com 504.
+ * Só encerrar a resposta não bastaria: a requisição externa continuaria consumindo runtime.
+ */
+function runWithDeadline<T>(start: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new ToolError('target_timeout')), ms);
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+      reject(new ToolError('target_timeout'));
+    }, ms);
+    const task = start(controller.signal);
     task.then(
       (value) => {
         clearTimeout(timer);
@@ -236,13 +250,15 @@ export async function handleToolRequest(
     await resolvePublicAddresses(deps.resolve, target.hostname);
 
     const output = await runWithDeadline(
-      runner({
-        tool,
-        target: target.hostname,
-        registrableDomain: target.registrableDomain,
-        fetch: deps.safeFetch,
-        now: deps.now,
-      }),
+      (signal) =>
+        runner({
+          tool,
+          target: target.hostname,
+          registrableDomain: target.registrableDomain,
+          fetch: (url, options) => deps.safeFetch(url, { ...options, signal }),
+          signal,
+          now: deps.now,
+        }),
       deps.totalTimeoutMs,
     );
 

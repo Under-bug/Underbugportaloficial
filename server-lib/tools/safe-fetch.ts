@@ -22,6 +22,8 @@ export interface TransportRequest {
   headers: Record<string, string>;
   timeoutMs: number;
   maxBytes: number;
+  /** Prazo total do pedido: ao abortar, o transporte precisa derrubar a conexão e rejeitar. */
+  signal?: AbortSignal;
 }
 
 export interface TransportResponse {
@@ -38,6 +40,11 @@ export interface SafeFetchOptions {
   method?: 'GET' | 'HEAD';
   timeoutMs?: number;
   maxBytes?: number;
+  /**
+   * Cancelamento (prazo total estourado). Depois de abortar, nenhum DNS novo, conexão nova nem próximo
+   * redirect é iniciado, e a requisição em curso é derrubada pelo transporte.
+   */
+  signal?: AbortSignal;
 }
 
 export interface SafeFetchResult {
@@ -127,7 +134,13 @@ export function createSafeFetch(deps: { resolve: Resolver; transport: Transport 
     const maxBytes = Math.min(options.maxBytes ?? MAX_BODY_BYTES, MAX_BODY_BYTES);
     const deadline = Date.now() + timeoutMs;
     const redirects: string[] = [];
+    const signal = options.signal;
+    // Cancelado = prazo total estourado. Checado antes de cada DNS, conexão e salto.
+    const ensureActive = () => {
+      if (signal?.aborted) throw new ToolError('target_timeout');
+    };
 
+    ensureActive();
     let current: URL;
     try {
       current = new URL(rawUrl);
@@ -136,22 +149,27 @@ export function createSafeFetch(deps: { resolve: Resolver; transport: Transport 
     }
 
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      ensureActive();
       assertAllowedUrl(current);
 
       let addresses: PublicAddress[];
       try {
         addresses = await resolvePublicAddresses(deps.resolve, current.hostname);
       } catch (error) {
+        ensureActive();
         // Num redirect, "domínio não existe" ou "interno" significa que o destino não é testável.
         if (hop > 0 && error instanceof ToolError && error.code !== 'dns_unavailable') {
           throw new ToolError('blocked_destination');
         }
         throw error;
       }
+      // dns.lookup não é cancelável: se o prazo estourou durante a resolução, não conectamos.
+      ensureActive();
 
       let response: TransportResponse | undefined;
       let lastError: unknown;
       for (const address of addresses.slice(0, 4)) {
+        ensureActive();
         const remaining = deadline - Date.now();
         if (remaining <= 0) throw new ToolError('target_timeout');
         try {
@@ -163,12 +181,15 @@ export function createSafeFetch(deps: { resolve: Resolver; transport: Transport 
             headers: { 'User-Agent': USER_AGENT, Accept: '*/*', 'Accept-Encoding': 'identity' },
             timeoutMs: remaining,
             maxBytes,
+            signal,
           });
           break;
         } catch (error) {
+          ensureActive(); // abortado: não tenta o próximo IP
           lastError = error;
         }
       }
+      ensureActive();
       if (!response) {
         const code = (lastError as { code?: string } | null)?.code;
         throw new ToolError(code === 'ETIMEDOUT' ? 'target_timeout' : 'target_unreachable');
