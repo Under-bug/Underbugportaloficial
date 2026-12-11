@@ -67,7 +67,8 @@ export type DohQuery = (
   options?: { dnssec?: boolean },
 ) => Promise<DohResponse>;
 
-const MAX_BODY_CHARS = 64 * 1024;
+/** Limite do corpo em BYTES (já descomprimidos), aplicado enquanto o stream é lido. */
+export const MAX_BODY_BYTES = 64 * 1024;
 const DEFINITIVE_RCODES = new Set([0, 3]); // NOERROR e NXDOMAIN
 const MAX_ANSWERS = 100;
 
@@ -79,8 +80,46 @@ function rejectOnAbort(signal: AbortSignal): Promise<never> {
   });
 }
 
+/**
+ * Lê o corpo com limite REAL de memória: conta bytes enquanto o stream chega (o fetch já entrega o corpo
+ * descomprimido) e, ao passar de 64 KB, cancela o leitor e falha, sem nunca bufferizar o resto.
+ * `response.text()` não serve: ele bufferiza tudo antes de qualquer conferência.
+ * A falha conta como falha do provedor (o cliente tenta a reserva). Respeita o sinal da tentativa.
+ */
+async function readBodyLimited(response: Response, signal: AbortSignal): Promise<string> {
+  const declared = Number(response.headers.get('content-length'));
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('resposta sem corpo');
+  const stop = () => void reader.cancel().catch(() => {}); // sem await: um stream mal-comportado não pode travar a falha
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    stop();
+    throw new Error('resposta grande demais');
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      if (signal.aborted) throw new Error('abort');
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) throw new Error('resposta grande demais');
+      chunks.push(value);
+    }
+  } catch (error) {
+    stop();
+    throw error;
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
 function parseResponse(text: string, provider: string): DohResponse {
-  if (text.length > MAX_BODY_CHARS) throw new Error('resposta grande demais');
   const json = JSON.parse(text) as Record<string, unknown>;
   if (!json || typeof json !== 'object' || typeof json.Status !== 'number') throw new Error('formato inesperado');
   if (!DEFINITIVE_RCODES.has(json.Status)) throw new Error(`rcode ${json.Status}`);
@@ -119,7 +158,7 @@ export function createDohClient(options: DohOptions): DohQuery {
         redirect: 'error',
       });
       if (!response.ok) throw new Error(`http ${response.status}`);
-      return parseResponse(await response.text(), provider.name);
+      return parseResponse(await readBodyLimited(response, signal), provider.name);
     })();
     run.catch(() => {}); // se a corrida abaixo terminar antes, evita rejeição não tratada
     return Promise.race([run, rejectOnAbort(signal)]);

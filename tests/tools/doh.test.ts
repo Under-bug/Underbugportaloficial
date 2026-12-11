@@ -89,6 +89,129 @@ describe('DoH: reserva (fallback) para o Google', () => {
   });
 });
 
+/** Corpo em stream que conta quantos pedaços foram puxados e se o leitor foi cancelado. */
+function countingStream(options: { chunkBytes?: number; chunks?: number; stallAfter?: number }) {
+  const state = { pulled: 0, cancelled: false };
+  const chunk = new Uint8Array(options.chunkBytes ?? 16 * 1024).fill(120); // 'x'
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        if (options.stallAfter !== undefined && state.pulled >= options.stallAfter) {
+          await new Promise(() => {}); // trava depois de N pedaços
+        }
+        if (options.chunks !== undefined && state.pulled >= options.chunks) {
+          controller.close();
+          return;
+        }
+        state.pulled += 1;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        state.cancelled = true;
+      },
+    },
+    { highWaterMark: 0 }, // só puxa quando alguém lê: o contador reflete a leitura real
+  );
+  return { state, response: () => new Response(body, { status: 200 }) };
+}
+
+const okJson = (extra = '') => JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '93.184.216.34' }], pad: extra });
+
+// timeout na suíte como segurança extra contra travamento do CI.
+describe('DoH: corpo limitado enquanto o stream é lido (64 KB, em bytes)', { timeout: 8000 }, () => {
+  it('stream de 8 MB no Cloudflare: lê no máximo ~64 KB, cancela o leitor e usa o Google', async () => {
+    const huge = countingStream({ chunks: 512 }); // 512 pedaços de 16 KB = 8 MB (finito: uma regressão falha, não trava)
+    const fetchFn: DohFetch = async (url) =>
+      url.startsWith('https://1.1.1.1') ? huge.response() : new Response(okJson(), { status: 200 });
+    const query = createDohClient({ fetchFn, checkTimeoutMs: 1000 });
+    const response = await query('exemplo.com.br', 'A', live());
+    assert.equal(response.provider, 'google');
+    assert.equal(huge.state.cancelled, true, 'leitor cancelado');
+    assert.ok(huge.state.pulled <= 5, `leu só ${huge.state.pulled} pedaços de 16 KB (limite 64 KB = 4 pedaços + o que estoura)`);
+  });
+
+  it('stream de 8 MB nos dois provedores: unavailable, os dois leitores cancelados, leitura limitada', async () => {
+    const one = countingStream({ chunks: 512 });
+    const two = countingStream({ chunks: 512 });
+    const fetchFn: DohFetch = async (url) => (url.startsWith('https://1.1.1.1') ? one.response() : two.response());
+    const query = createDohClient({ fetchFn, checkTimeoutMs: 1000 });
+    await assert.rejects(query('exemplo.com.br', 'A', live()), (error: unknown) => error instanceof DohError && error.reason === 'unavailable');
+    for (const stream of [one, two]) {
+      assert.equal(stream.state.cancelled, true);
+      assert.ok(stream.state.pulled <= 5, `pulled ${stream.state.pulled}`);
+    }
+  });
+
+  it('o limite é em bytes, não em caracteres (UTF-8 de 2 bytes)', async () => {
+    // 40 000 caracteres "é" = 80 000 bytes: passaria numa checagem por caracteres, mas excede 64 KB em bytes.
+    const body = okJson('é'.repeat(40_000));
+    assert.ok(body.length < 64 * 1024 && Buffer.byteLength(body) > 64 * 1024);
+    const fetchFn: DohFetch = async () => new Response(body, { status: 200 });
+    const query = createDohClient({ fetchFn, checkTimeoutMs: 300 });
+    await assert.rejects(query('exemplo.com.br', 'A', live()), (error: unknown) => error instanceof DohError);
+  });
+
+  it('exatamente 64 KB passa; 1 byte a mais falha', async () => {
+    const withBytes = (size: number) => {
+      const empty = Buffer.byteLength(okJson(''));
+      return okJson('x'.repeat(size - empty));
+    };
+    const exact = withBytes(64 * 1024);
+    assert.equal(Buffer.byteLength(exact), 64 * 1024);
+    const over = withBytes(64 * 1024 + 1);
+    const ok = createDohClient({ fetchFn: async () => new Response(exact, { status: 200 }), checkTimeoutMs: 300 });
+    assert.equal((await ok('exemplo.com.br', 'A', live())).rcode, 0);
+    const tooBig = createDohClient({ fetchFn: async () => new Response(over, { status: 200 }), checkTimeoutMs: 300 });
+    await assert.rejects(tooBig('exemplo.com.br', 'A', live()), (error: unknown) => error instanceof DohError);
+  });
+
+  it('Content-Length maior que 64 KB: recusa sem ler nenhum byte do corpo e cancela', async () => {
+    const stream = countingStream({ chunks: 512 });
+    const fetchFn: DohFetch = async (url) =>
+      url.startsWith('https://1.1.1.1')
+        ? new Response(stream.response().body, { status: 200, headers: { 'content-length': String(10 * 1024 * 1024) } })
+        : new Response(okJson(), { status: 200 });
+    const query = createDohClient({ fetchFn, checkTimeoutMs: 1000 });
+    const response = await query('exemplo.com.br', 'A', live());
+    assert.equal(response.provider, 'google');
+    assert.equal(stream.state.pulled, 0, 'nenhum pedaço foi lido');
+    assert.equal(stream.state.cancelled, true);
+  });
+
+  it('corpo normal e pequeno continua funcionando em vários pedaços', async () => {
+    const text = okJson();
+    const bytes = new TextEncoder().encode(text);
+    const half = Math.floor(bytes.length / 2);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, half));
+        controller.enqueue(bytes.slice(half));
+        controller.close();
+      },
+    });
+    const query = createDohClient({ fetchFn: async () => new Response(body, { status: 200 }), checkTimeoutMs: 300 });
+    const response = await query('exemplo.com.br', 'A', live());
+    assert.deepEqual(response.answers.map((answer) => answer.data), ['93.184.216.34']);
+  });
+
+  it('abortar no meio da leitura: para, cancela o leitor e não tenta a reserva', async () => {
+    const stalled = countingStream({ chunkBytes: 1024, stallAfter: 2 });
+    const urls: string[] = [];
+    const fetchFn: DohFetch = async (url) => {
+      urls.push(url);
+      return stalled.response();
+    };
+    const query = createDohClient({ fetchFn, checkTimeoutMs: 5000 });
+    const controller = new AbortController();
+    const pending = query('exemplo.com.br', 'A', controller.signal);
+    pending.catch(() => {});
+    setTimeout(() => controller.abort(), 40);
+    await assert.rejects(pending, (error: unknown) => error instanceof DohError && error.reason === 'aborted');
+    assert.equal(stalled.state.pulled, 2, 'leu o que já tinha chegado e parou');
+    assert.equal(urls.length, 1, 'não tentou a reserva');
+  });
+});
+
 describe('DoH: tempo e cancelamento', () => {
   it('provedor pendurado: o primário recebe só a sua fatia e a reserva fica com o resto, dentro do orçamento da verificação', async () => {
     const { query } = client(() => 'hang', { checkTimeoutMs: 300, primaryShare: 0.5 });
