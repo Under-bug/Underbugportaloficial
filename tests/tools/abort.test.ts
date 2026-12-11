@@ -204,6 +204,108 @@ describe('pipeline: prazo total aborta o transporte e não deixa trabalho para t
     assert.equal(captured?.aborted, true);
   });
 
+  /** Resolver controlado à mão: fica pendente até o teste liberar, como um DNS lento. */
+  function pendingResolver() {
+    let release!: (ips: string[]) => void;
+    let fail!: (error: Error) => void;
+    const calls: string[] = [];
+    const resolve: Resolver = (hostname) =>
+      new Promise<string[]>((res, rej) => {
+        calls.push(hostname);
+        release = res;
+        fail = rej;
+      });
+    return { resolve, calls, release: (ips: string[]) => release(ips), fail: (error: Error) => fail(error) };
+  }
+
+  it('DNS inicial lento: 504 dentro do prazo, e se o DNS terminar tarde o runner e a conexão nunca começam', async () => {
+    const dns = pendingResolver();
+    const transportCalls: TransportRequest[] = [];
+    const transport: Transport = async (request) => {
+      transportCalls.push(request);
+      return { status: 200, headers: {}, body: new Uint8Array(), truncated: false };
+    };
+    const { deps, counters } = makeDeps(clock(), {
+      resolve: dns.resolve,
+      safeFetch: createSafeFetch({ resolve: dns.resolve, transport }),
+      totalTimeoutMs: 40,
+    });
+
+    const started = Date.now();
+    const response = await post(deps, { target: 'exemplo.com.br' });
+    const elapsed = Date.now() - started;
+
+    assert.equal(response.status, 504);
+    assert.equal(errorOf(response).code, 'target_timeout');
+    assert.ok(elapsed < 1000, `respondeu em ${elapsed} ms, perto do prazo de 40 ms e sem esperar o DNS`);
+    assert.deepEqual(dns.calls, ['exemplo.com.br'], 'o DNS ainda está pendente quando o 504 sai');
+
+    // O DNS termina tarde, com IP público. Nada pode ser iniciado a partir daí.
+    dns.release([PUBLIC_IP]);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(counters.runner, 0, 'runner nunca iniciado');
+    assert.equal(transportCalls.length, 0, 'nenhuma conexão');
+    assert.deepEqual(dns.calls, ['exemplo.com.br'], 'nenhuma consulta nova');
+  });
+
+  it('DNS que falha tarde (depois do 504) não vira erro não tratado nem muda a resposta', async () => {
+    const dns = pendingResolver();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const { deps, counters } = makeDeps(clock(), { resolve: dns.resolve, totalTimeoutMs: 30 });
+      const response = await post(deps, { target: 'exemplo.com.br' });
+      assert.equal(response.status, 504);
+      dns.fail(Object.assign(new Error('nxdomain tardio'), { code: 'ENOTFOUND' }));
+      await new Promise((r) => setTimeout(r, 30));
+      assert.deepEqual(unhandled, []);
+      assert.equal(counters.runner, 0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('o DNS divide o prazo com o runner: lookup de 25 ms + runner longo estoura junto, em um único 504', async () => {
+    const { deps, counters } = makeDeps(clock(), {
+      resolve: () => new Promise((r) => setTimeout(() => r([PUBLIC_IP]), 25)),
+      totalTimeoutMs: 60,
+      runners: {
+        domain: (context) =>
+          new Promise((_resolve, reject) => {
+            context.signal.addEventListener('abort', () => reject(abortError()));
+            counters.runner += 1;
+          }),
+      },
+    });
+    const started = Date.now();
+    const response = await post(deps, { target: 'exemplo.com.br' });
+    assert.equal(response.status, 504);
+    assert.equal(counters.runner, 1, 'o runner começou (DNS terminou dentro do prazo) e foi abortado');
+    assert.ok(Date.now() - started < 1000);
+  });
+
+  it('404 e 422 do DNS continuam imediatos, sem esperar o prazo', async () => {
+    const notFound = makeDeps(clock(), {
+      totalTimeoutMs: 5000,
+      resolve: async () => {
+        throw Object.assign(new Error('nx'), { code: 'ENOTFOUND' });
+      },
+    });
+    const started = Date.now();
+    const r404 = await post(notFound.deps, { target: 'nao-existe.com.br' });
+    assert.equal(r404.status, 404);
+    assert.equal(errorOf(r404).code, 'domain_not_found');
+
+    const internal = makeDeps(clock(), { totalTimeoutMs: 5000, resolve: async () => ['10.0.0.1'] });
+    const r422 = await post(internal.deps, { target: 'interno.com.br' });
+    assert.equal(r422.status, 422);
+    assert.equal(errorOf(r422).code, 'private_target');
+
+    assert.ok(Date.now() - started < 1000, 'nenhum dos dois esperou o prazo de 5 s');
+    assert.equal(notFound.counters.runner + internal.counters.runner, 0);
+  });
+
   it('pedido que termina a tempo não aborta nada', async () => {
     let captured: AbortSignal | undefined;
     const { deps } = makeDeps(clock(), {

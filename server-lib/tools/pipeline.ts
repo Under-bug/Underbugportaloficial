@@ -209,7 +209,7 @@ function runWithDeadline<T>(start: (signal: AbortSignal) => Promise<T>, ms: numb
 /**
  * Fluxo comum das três ferramentas. Ordem:
  * método → ferramenta → runner existe → limite por IP → validação do alvo → Turnstile →
- * cache → limite por domínio → DNS público → runner (prazo total) → conferência do resultado → cache.
+ * cache → limite por domínio → [prazo total de 12 s: DNS público → runner] → conferência do resultado → cache.
  */
 export async function handleToolRequest(
   deps: PipelineDeps,
@@ -246,21 +246,21 @@ export async function handleToolRequest(
 
     await enforceDomainLimit(store, target.registrableDomain);
 
-    // Falha cedo e com a mensagem certa (404/422) antes de gastar o runner.
-    await resolvePublicAddresses(deps.resolve, target.hostname);
-
-    const output = await runWithDeadline(
-      (signal) =>
-        runner({
-          tool,
-          target: target.hostname,
-          registrableDomain: target.registrableDomain,
-          fetch: (url, options) => deps.safeFetch(url, { ...options, signal }),
-          signal,
-          now: deps.now,
-        }),
-      deps.totalTimeoutMs,
-    );
+    // A pré-validação de DNS e o runner dividem o MESMO prazo total (12 s) e o mesmo cancelamento.
+    const output = await runWithDeadline(async (signal) => {
+      // Falha cedo e com a mensagem certa (404/422) antes de gastar o runner. Erros daqui saem na hora.
+      await resolvePublicAddresses(deps.resolve, target.hostname);
+      // dns.lookup não é cancelável: se terminou depois do prazo, o 504 já foi enviado e o runner nem começa.
+      if (signal.aborted) throw new ToolError('target_timeout');
+      return runner({
+        tool,
+        target: target.hostname,
+        registrableDomain: target.registrableDomain,
+        fetch: (url, options) => deps.safeFetch(url, { ...options, signal }),
+        signal,
+        now: deps.now,
+      });
+    }, deps.totalTimeoutMs);
 
     const result: ToolResult = {
       tool,
