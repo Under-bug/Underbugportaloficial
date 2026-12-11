@@ -51,6 +51,12 @@ describe('relatório por e-mail: gate da tela (desligado por padrão)', () => {
     assert.equal(usableNotice({ ...NOTICE, checkboxLabel: '  ' }), false);
     assert.equal(usableNotice({ ...NOTICE, summary: '' }), false);
     assert.equal(usableNotice({ ...NOTICE, layers: undefined as unknown as [] }), false);
+    assert.equal(usableNotice({ ...NOTICE, layers: [] }), false);
+    assert.equal(usableNotice({ ...NOTICE, layers: [{ title: '', body: 'b' }] }), false);
+    assert.equal(usableNotice({ ...NOTICE, layers: [{ title: 't', body: ' ' }] }), false);
+    assert.equal(usableNotice({ ...NOTICE, layers: [NOTICE.layers[0], { title: 't', body: '' }] }), false);
+    assert.equal(usableNotice({ ...NOTICE, version: ' v1' }), false);
+    assert.equal(isReportUiEnabled('true', { ...NOTICE, layers: [] }), false);
     assert.equal(usableNotice(null), false);
   });
 });

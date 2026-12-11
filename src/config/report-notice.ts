@@ -26,3 +26,25 @@ export interface ReportNotice {
 }
 
 export const REPORT_NOTICE: ReportNotice | null = null;
+
+const filled = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+
+/**
+ * Validação ÚNICA do aviso, usada pela tela e pelo servidor (nenhum dos dois decide sozinho o que é "aprovado"):
+ * versão sem espaços nas pontas (1 a 40 caracteres), texto do checkbox, resumo e pelo menos uma camada,
+ * cada camada com título e corpo preenchidos.
+ */
+export function isCompleteNotice(notice: unknown): notice is ReportNotice {
+  if (typeof notice !== 'object' || notice === null) return false;
+  const n = notice as Partial<ReportNotice>;
+  return (
+    filled(n.version) &&
+    n.version === n.version.trim() &&
+    n.version.length <= 40 &&
+    filled(n.checkboxLabel) &&
+    filled(n.summary) &&
+    Array.isArray(n.layers) &&
+    n.layers.length > 0 &&
+    n.layers.every((layer) => typeof layer === 'object' && layer !== null && filled(layer.title) && filled(layer.body))
+  );
+}

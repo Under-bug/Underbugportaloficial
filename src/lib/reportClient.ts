@@ -1,4 +1,4 @@
-import type { ReportNotice } from '../config/report-notice';
+import { isCompleteNotice, type ReportNotice } from '../config/report-notice';
 import { validateCompany, validateEmail, validateName } from '../../server-lib/lead/fields';
 import { parseError, type ToolClientError, type ToolId } from './toolsClient';
 
@@ -9,17 +9,9 @@ import { parseError, type ToolClientError, type ToolId } from './toolsClient';
 
 export type ReportOutcome = { ok: true } | { ok: false; error: ToolClientError };
 
-/** Aviso mínimo para existir: sem versão, texto do checkbox ou resumo, o recurso fica desligado. */
+/** Aviso utilizável = completo pela MESMA regra do servidor (isCompleteNotice). */
 export function usableNotice(notice: ReportNotice | null): notice is ReportNotice {
-  return (
-    !!notice &&
-    typeof notice.version === 'string' &&
-    notice.version.trim().length > 0 &&
-    notice.version.length <= 40 &&
-    notice.checkboxLabel.trim().length > 0 &&
-    notice.summary.trim().length > 0 &&
-    Array.isArray(notice.layers)
-  );
+  return isCompleteNotice(notice);
 }
 
 /** Recurso ligado na tela: flag de build exatamente "true" E aviso aprovado presente. */

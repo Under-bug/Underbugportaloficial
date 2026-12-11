@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { afterEach, describe, it } from 'node:test';
@@ -189,7 +190,23 @@ describe('lead: desligado por padrão e fail-closed', () => {
       { ...TEST_NOTICE, checkboxLabel: '' },
       { ...TEST_NOTICE, summary: '' },
       { ...TEST_NOTICE, layers: [] },
+      { ...TEST_NOTICE, layers: [{ title: '', body: 'b' }] },
+      { ...TEST_NOTICE, layers: [{ title: 't', body: '   ' }] },
+      { ...TEST_NOTICE, layers: [{ title: 't', body: 'b' }, { title: 't2', body: '' }] },
+      { ...TEST_NOTICE, layers: [{ title: 1, body: 'b' }] as never },
+      { ...TEST_NOTICE, layers: [null] as never },
+      { ...TEST_NOTICE, layers: 'texto' as never },
+      { ...TEST_NOTICE, version: ' v1' },
     ]) assert.equal(readReportConfig(base, broken), null, JSON.stringify(broken).slice(0, 60));
+  });
+
+  it('servidor e tela usam a MESMA validação do aviso (isCompleteNotice), sem cópia própria', () => {
+    const config = readFileSync('server-lib/lead/config.ts', 'utf8');
+    const client = readFileSync('src/lib/reportClient.ts', 'utf8');
+    assert.match(config, /isCompleteNotice\(notice\)/);
+    assert.match(client, /isCompleteNotice\(notice\)/);
+    assert.doesNotMatch(config, /checkboxLabel|\.summary|\.layers/);
+    assert.doesNotMatch(client, /checkboxLabel|\.summary|\.layers/);
   });
 
   it('o aviso real do repositório continua null (nenhum texto legal inventado)', () => {

@@ -3,7 +3,7 @@
  * E todas as variáveis abaixo preenchidas E um aviso aprovado em `src/config/report-notice.ts` (mesma fonte que a tela usa). Nada aqui é um valor real: tudo vem do ambiente (nunca versionar).
  */
 
-import { REPORT_NOTICE, type ReportNotice } from '../../src/config/report-notice.js';
+import { isCompleteNotice, REPORT_NOTICE, type ReportNotice } from '../../src/config/report-notice.js';
 
 export interface ReportConfig {
   /** Token de app privado do HubSpot (Authorization: Bearer). */
@@ -32,25 +32,11 @@ export const REPORT_ENV_VARS = [
 
 const HOSTS = ['api.hubapi.com', 'api-eu1.hubapi.com'] as const;
 
-function hasApprovedNotice(notice: ReportNotice | null): notice is ReportNotice {
-  return (
-    !!notice &&
-    typeof notice.version === 'string' &&
-    notice.version.trim().length > 0 &&
-    typeof notice.checkboxLabel === 'string' &&
-    notice.checkboxLabel.trim().length > 0 &&
-    typeof notice.summary === 'string' &&
-    notice.summary.trim().length > 0 &&
-    Array.isArray(notice.layers) &&
-    notice.layers.length > 0
-  );
-}
-
 /** Devolve a configuração ou null (recurso desligado/incompleto). Nunca lança e nunca inclui segredos em mensagens. */
 export function readReportConfig(env: NodeJS.ProcessEnv, notice: ReportNotice | null = REPORT_NOTICE): ReportConfig | null {
   if (env.REPORT_EMAIL_ENABLED !== 'true') return null;
   // Sem aviso aprovado e completo no código, o servidor também fica desligado: nenhum cliente consegue "consentir" sozinho.
-  if (!hasApprovedNotice(notice)) return null;
+  if (!isCompleteNotice(notice)) return null;
   const token = env.HUBSPOT_ACCESS_TOKEN?.trim();
   const emailId = Number(env.HUBSPOT_REPORT_EMAIL_ID);
   const noticeVersion = notice.version.trim();
