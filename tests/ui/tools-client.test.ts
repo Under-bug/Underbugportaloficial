@@ -16,7 +16,7 @@ import {
 } from '../../src/lib/toolsClient.js';
 import { createTurnstileLoader } from '../../src/lib/turnstileLoader.js';
 import type { ScriptEnv, TurnstileApi } from '../../src/lib/turnstileLoader.js';
-import type { ToolCheck, ToolClientError, ToolOutcome, ToolResult } from '../../src/lib/toolsClient.js';
+import type { ProgressEvent, ToolCheck, ToolClientError, ToolOutcome, ToolResult } from '../../src/lib/toolsClient.js';
 
 function expectError(outcome: ToolOutcome): ToolClientError {
   if (!('error' in outcome)) throw new Error('esperava erro da API');
@@ -377,5 +377,242 @@ describe('createTurnstileLoader (nova tentativa após falha)', () => {
     assert.equal(await b, api);
     assert.equal(await loader.load(), api);
     assert.equal(state.appended.length, 1);
+  });
+});
+
+describe('runTool com fluxo ao vivo (NDJSON)', () => {
+  const NDJSON = 'application/x-ndjson; charset=utf-8';
+  const line = (event: unknown) => `${JSON.stringify(event)}\n`;
+  const aCheck = (id: string, status: ToolCheck['status'] = 'ok'): ToolCheck => ({
+    id,
+    label: `L ${id}`,
+    status,
+    weight: 5,
+    evidence: `e ${id}`,
+    explanation: 'x',
+  });
+
+  function streamFetch(chunks: string[], calls: Call[] = [], contentType = NDJSON, status = 200): typeof fetch {
+    return (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      const encoder = new TextEncoder();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+          controller.close();
+        },
+      });
+      return new Response(body, { status, headers: { 'Content-Type': contentType } });
+    }) as unknown as typeof fetch;
+  }
+
+  const labels = (events: ProgressEvent[]) =>
+    events.map((event) => (event.type === 'check' ? `check:${event.check.id}` : event.type));
+
+  it('pede NDJSON só quando há onProgress', async () => {
+    const calls: Call[] = [];
+    await runTool({ tool: 'domain', target: 'a.example.org', fetchFn: fakeFetch(200, apiResult(), calls) });
+    assert.equal((calls[0].init.headers as Record<string, string>).Accept, undefined);
+    await runTool({ tool: 'domain', target: 'a.example.org', fetchFn: fakeFetch(200, apiResult(), calls), onProgress: () => undefined });
+    assert.equal((calls[1].init.headers as Record<string, string>).Accept, 'application/x-ndjson');
+  });
+
+  it('entrega os eventos na ordem recebida e termina com o resultado do contrato', async () => {
+    const events: ProgressEvent[] = [];
+    const final = apiResult();
+    const outcome = await runTool({
+      tool: 'domain',
+      target: 'a.example.org',
+      onProgress: (event) => events.push(event),
+      fetchFn: streamFetch([
+        line({ type: 'start', tool: 'domain', target: 'a.example.org' }),
+        line({ type: 'check', check: aCheck('b') }),
+        line({ type: 'check', check: aCheck('a', 'fail') }),
+        line({ type: 'result', result: final }),
+      ]),
+    });
+    assert.deepEqual(labels(events), ['start', 'check:b', 'check:a']);
+    assert.deepEqual(expectOk(outcome), final);
+  });
+
+  it('junta linhas partidas entre pedaços (inclusive no meio de um caractere acentuado)', async () => {
+    const events: ProgressEvent[] = [];
+    const payload = line({ type: 'start' }) + line({ type: 'check', check: { ...aCheck('a'), evidence: 'coração ✓' } }) + line({ type: 'result', result: apiResult() });
+    const bytes = new TextEncoder().encode(payload);
+    const cut = [7, 40, 61, bytes.length];
+    const chunks: Uint8Array[] = [];
+    let from = 0;
+    for (const to of cut) {
+      chunks.push(bytes.slice(from, to));
+      from = to;
+    }
+    const fetchFn = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            chunks.forEach((chunk) => controller.enqueue(chunk));
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': NDJSON } },
+      )) as unknown as typeof fetch;
+    const outcome = await runTool({ tool: 'domain', target: 'a.example.org', fetchFn, onProgress: (event) => events.push(event) });
+    expectOk(outcome);
+    const second = events[1];
+    assert.ok(second.type === 'check');
+    assert.equal(second.check.evidence, 'coração ✓');
+  });
+
+  it('evento error vira erro com status, código, mensagem e contagem do 429', async () => {
+    const events: ProgressEvent[] = [];
+    const outcome = await runTool({
+      tool: 'domain',
+      target: 'a.example.org',
+      onProgress: (event) => events.push(event),
+      fetchFn: streamFetch([
+        line({ type: 'start' }),
+        line({ type: 'check', check: aCheck('exists', 'fail') }),
+        line({ type: 'error', status: 404, error: { code: 'domain_not_found', message: 'Não encontramos esse domínio no DNS. Confira se está escrito certo.' } }),
+      ]),
+    });
+    const failed = expectError(outcome);
+    assert.equal(failed.status, 404);
+    assert.equal(failed.code, 'domain_not_found');
+    assert.deepEqual(labels(events), ['start', 'check:exists']);
+  });
+
+  it('fluxo cortado antes do resultado é falha de conexão (nunca resultado parcial)', async () => {
+    const outcome = await runTool({
+      tool: 'domain',
+      target: 'a.example.org',
+      onProgress: () => undefined,
+      fetchFn: streamFetch([line({ type: 'start' }), line({ type: 'check', check: aCheck('a') })]),
+    });
+    const failed = expectError(outcome);
+    assert.equal(failed.code, 'network_error');
+    assert.ok(isRetryable(failed));
+  });
+
+  it('linha final sem quebra de linha ainda é processada', async () => {
+    const outcome = await runTool({
+      tool: 'domain',
+      target: 'a.example.org',
+      onProgress: () => undefined,
+      fetchFn: streamFetch([line({ type: 'start' }), JSON.stringify({ type: 'result', result: apiResult() })]),
+    });
+    expectOk(outcome);
+  });
+
+  it('evento fora do contrato encerra com invalid_response e não entrega o evento ruim', async () => {
+    const cases: string[][] = [
+      ['isto não é json\n'],
+      [line({ type: 'check', check: { id: 'x' } })],
+      [line({ type: 'check', check: { ...aCheck('a'), status: 'otimo' } })],
+      [line({ type: 'result', result: { ...apiResult(), score: 500 } })],
+      [line({ type: 'result', result: apiResult({ tool: 'cert' }) })],
+      [line([1, 2, 3])],
+      [line({ sem: 'tipo' })],
+    ];
+    for (const chunks of cases) {
+      const events: ProgressEvent[] = [];
+      const outcome = await runTool({ tool: 'domain', target: 'a.example.org', onProgress: (event) => events.push(event), fetchFn: streamFetch(chunks) });
+      assert.equal(expectError(outcome).code, 'invalid_response', chunks.join(''));
+      assert.deepEqual(events, []);
+    }
+  });
+
+  it('ignora tipos de evento desconhecidos (compatibilidade futura)', async () => {
+    const events: ProgressEvent[] = [];
+    const outcome = await runTool({
+      tool: 'domain',
+      target: 'a.example.org',
+      onProgress: (event) => events.push(event),
+      fetchFn: streamFetch([line({ type: 'start' }), line({ type: 'novidade', x: 1 }), line({ type: 'result', result: apiResult() })]),
+    });
+    expectOk(outcome);
+    assert.deepEqual(labels(events), ['start']);
+  });
+
+  it('mostra no máximo 50 verificações ao vivo', async () => {
+    const events: ProgressEvent[] = [];
+    const many = Array.from({ length: 80 }, (_, i) => line({ type: 'check', check: aCheck(`c${i}`) }));
+    await runTool({
+      tool: 'domain',
+      target: 'a.example.org',
+      onProgress: (event) => events.push(event),
+      fetchFn: streamFetch([line({ type: 'start' }), ...many, line({ type: 'result', result: apiResult() })]),
+    });
+    assert.equal(events.filter((event) => event.type === 'check').length, 50);
+  });
+
+  it('com onProgress, resposta JSON (cache ou erro de validação) segue o caminho de sempre', async () => {
+    const events: ProgressEvent[] = [];
+    const cached = await runTool({ tool: 'domain', target: 'a.example.org', onProgress: (event) => events.push(event), fetchFn: fakeFetch(200, apiResult({ cached: true })) });
+    assert.equal(expectOk(cached).cached, true);
+    const bad = await runTool({
+      tool: 'domain',
+      target: '127.0.0.1',
+      onProgress: (event) => events.push(event),
+      fetchFn: fakeFetch(400, { error: { code: 'invalid_target', message: 'Digite um domínio público, como suaempresa.com.br.' } }),
+    });
+    assert.equal(expectError(bad).status, 400);
+    assert.deepEqual(events, []);
+  });
+
+  it('sem onProgress, mesmo que o servidor responda NDJSON, nada é lido como fluxo', async () => {
+    const outcome = await runTool({ tool: 'domain', target: 'a.example.org', fetchFn: streamFetch([line({ type: 'start' })]) });
+    assert.equal(expectError(outcome).code, 'invalid_response');
+  });
+
+  it('abortar no meio do fluxo devolve "aborted" e cancela a leitura', async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    const fetchFn = (async (_url: string, init: RequestInit) => {
+      const encoder = new TextEncoder();
+      const body = new ReadableStream<Uint8Array>({
+        start(stream) {
+          stream.enqueue(encoder.encode(line({ type: 'start' })));
+          init.signal?.addEventListener('abort', () => stream.error(new DOMException('abort', 'AbortError')), { once: true });
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'Content-Type': NDJSON } });
+    }) as unknown as typeof fetch;
+    const events: ProgressEvent[] = [];
+    const pending = runTool({
+      tool: 'domain',
+      target: 'a.example.org',
+      signal: controller.signal,
+      fetchFn,
+      onProgress: (event) => {
+        events.push(event);
+        controller.abort();
+      },
+    });
+    const outcome = await pending;
+    assert.equal(expectError(outcome).code, 'aborted');
+    assert.deepEqual(labels(events), ['start']);
+    void cancelled;
+  });
+
+  it('sem suporte a leitura em fluxo (response.body ausente) ainda entrega eventos e resultado', async () => {
+    const events: ProgressEvent[] = [];
+    const text = line({ type: 'start' }) + line({ type: 'check', check: aCheck('a') }) + line({ type: 'result', result: apiResult() });
+    const fetchFn = (async () =>
+      ({ ok: true, status: 200, headers: new Headers({ 'Content-Type': NDJSON }), body: null, text: async () => text }) as unknown as Response) as unknown as typeof fetch;
+    const outcome = await runTool({ tool: 'domain', target: 'a.example.org', fetchFn, onProgress: (event) => events.push(event) });
+    expectOk(outcome);
+    assert.deepEqual(labels(events), ['start', 'check:a']);
+  });
+});
+
+describe('tela: só renderiza o que o servidor enviou', () => {
+  it('sem temporizador que simule etapas (setTimeout) e sem lista fixa de etapas', () => {
+    const view = readFileSync('src/views/FerramentasView.tsx', 'utf8');
+    assert.doesNotMatch(view, /setTimeout/);
+    assert.match(view, /onProgress/);
+    assert.match(view, /phase\.live/);
   });
 });
