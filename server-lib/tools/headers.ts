@@ -7,7 +7,9 @@ import { ToolError, type ToolCheck, type ToolRunnerOutput } from './types.js';
  * Ferramenta de cabeçalhos de segurança ("Parte 2 — Cabeçalhos de segurança" da especificação).
  *
  * UMA requisição GET real à página inicial em HTTPS, só por `context.fetch` (SSRF-safe, até 5 redirecionamentos
- * revalidados). Só os cabeçalhos da resposta final são lidos: o corpo nunca é pedido (maxBytes 0) nem inspecionado.
+ * revalidados). Só os cabeçalhos da resposta final são analisados. É um GET (não HEAD, que muitos servidores tratam
+ * diferente): o servidor pode começar a enviar o corpo, mas pedimos 0 bytes (`maxBytes: 0`), então o transporte fecha a
+ * conexão assim que os cabeçalhos chegam e descarta o que vier. O corpo nunca é guardado, analisado nem exibido.
  */
 
 export const WEIGHTS = {
@@ -198,24 +200,105 @@ function parsePolicies(values: string[]): Policy[] {
   return policies;
 }
 
-const NONCE_OR_HASH = /^'(nonce-[^']+|sha(256|384|512)-[^']+)'$/i;
-/** Fontes que liberam scripts de praticamente qualquer lugar. */
-const OPEN_SCHEMES = new Set(['*', 'http:', 'https:', 'data:']);
+// Gramática das fontes de uma diretiva (CSP3, "serialized source list"). Sem isso, um valor desconhecido
+// poderia ser lido como restrição. O que não for reconhecido é tratado de forma CONSERVADORA (nunca "ok").
+const SOURCE_KEYWORDS = new Set([
+  "'unsafe-inline'",
+  "'unsafe-eval'",
+  "'strict-dynamic'",
+  "'unsafe-hashes'",
+  "'report-sample'",
+  "'wasm-unsafe-eval'",
+  "'unsafe-allow-redirects'",
+  "'inline-speculation-rules'",
+]);
+const NONCE_SOURCE = /^'nonce-[A-Za-z0-9+/_-]+={0,2}'$/i;
+const HASH_SOURCE = /^'sha(?:256|384|512)-[A-Za-z0-9+/_-]+={0,2}'$/i;
+const SCHEME_SOURCE = /^[a-z][a-z0-9+.-]*:$/i;
+const HOST_SOURCE =
+  /^(?:[a-z][a-z0-9+.-]*:\/\/)?(\*|(?:\*\.)?[a-z0-9_-]+(?:\.[a-z0-9_-]+)*)(?::(?:\d{1,5}|\*))?(?:\/[^\s;,]*)?$/i;
 
-/** Problemas que fazem uma política não restringir scripts de verdade. Lista vazia = política forte. */
+type SourceKind = 'none' | 'self' | 'keyword' | 'nonce' | 'hash' | 'scheme' | 'host' | 'invalid';
+interface Source {
+  raw: string;
+  kind: SourceKind;
+  /** Host curinga puro (`*`, `https://*`): qualquer origem. */
+  anyHost: boolean;
+}
+
+function classifySource(raw: string): Source {
+  const lower = raw.toLowerCase();
+  if (lower === "'none'") return { raw, kind: 'none', anyHost: false };
+  if (lower === "'self'") return { raw, kind: 'self', anyHost: false };
+  if (SOURCE_KEYWORDS.has(lower)) return { raw, kind: 'keyword', anyHost: false };
+  if (NONCE_SOURCE.test(raw)) return { raw, kind: 'nonce', anyHost: false };
+  if (HASH_SOURCE.test(raw)) return { raw, kind: 'hash', anyHost: false };
+  if (SCHEME_SOURCE.test(raw)) return { raw, kind: 'scheme', anyHost: false };
+  const host = HOST_SOURCE.exec(raw);
+  if (host) return { raw, kind: 'host', anyHost: host[1] === '*' };
+  return { raw, kind: 'invalid', anyHost: false };
+}
+
+/** Primeira diretiva definida da cadeia de fallback (CSP3: script-src-elem/-attr → script-src → default-src). */
+function firstDefined(policy: Policy, names: string[]): string[] | undefined {
+  for (const name of names) {
+    const value = policy.get(name);
+    if (value) return value;
+  }
+  return undefined;
+}
+
+/** Esquemas que liberam scripts de praticamente qualquer lugar. */
+const OPEN_SCRIPT_SCHEMES = new Set(['http:', 'https:', 'data:']);
+
+/**
+ * Problemas que fazem uma política não restringir scripts de verdade. Lista vazia = política forte.
+ * Avalia as diretivas EFETIVAS, cada uma com o seu fallback:
+ *  - scripts de elemento (<script src> e inline): script-src-elem → script-src → default-src;
+ *  - handlers de evento em atributos (onclick=...): script-src-attr → script-src → default-src;
+ *  - eval: script-src → default-src.
+ * Sem diretiva em alguma cadeia, ou com fonte ilegível, o resultado nunca é "forte".
+ */
 function scriptProblems(policy: Policy): string[] {
-  const sources = policy.get('script-src') ?? policy.get('default-src');
-  if (!sources) return ['não limita de onde os scripts podem vir (sem `script-src` nem `default-src`)'];
-  const lower = sources.map((source) => source.toLowerCase());
-  const hasNonceOrHash = sources.some((source) => NONCE_OR_HASH.test(source));
-  const strictDynamic = lower.includes("'strict-dynamic'");
-  const problems: string[] = [];
-  if (lower.includes("'unsafe-inline'") && !hasNonceOrHash) problems.push("usa 'unsafe-inline' em scripts");
-  if (lower.includes("'unsafe-eval'")) problems.push("usa 'unsafe-eval'");
-  // Com 'strict-dynamic' o navegador ignora as fontes por endereço, então elas não abrem nada.
-  const open = strictDynamic ? [] : lower.filter((source) => OPEN_SCHEMES.has(source));
-  if (open.length > 0) problems.push(`libera scripts de qualquer origem (${open.join(' ')})`);
-  return problems;
+  const elemRaw = firstDefined(policy, ['script-src-elem', 'script-src', 'default-src']);
+  const attrRaw = firstDefined(policy, ['script-src-attr', 'script-src', 'default-src']);
+  const evalRaw = firstDefined(policy, ['script-src', 'default-src']);
+  if (!elemRaw) return ['não limita de onde os scripts podem vir (sem `script-src-elem`, `script-src` nem `default-src`)'];
+
+  const problems = new Set<string>();
+  const analyze = (raw: string[], what: 'elem' | 'attr') => {
+    const sources = raw.map(classifySource);
+    const unreadable = sources.filter((source) => source.kind === 'invalid');
+    if (unreadable.length > 0) {
+      problems.add(`tem fonte que não conseguimos interpretar (${clean(unreadable.map((source) => source.raw).join(' '), 80)})`);
+    }
+    const lower = raw.map((token) => token.toLowerCase());
+    const hasNonceOrHash = sources.some((source) => source.kind === 'nonce' || source.kind === 'hash');
+    // CSP3: com nonce ou hash na lista, o navegador ignora 'unsafe-inline'.
+    if (lower.includes("'unsafe-inline'") && !hasNonceOrHash) {
+      problems.add(
+        what === 'elem'
+          ? "usa 'unsafe-inline' em scripts"
+          : "libera handlers de evento em atributos ('unsafe-inline' em `script-src-attr`)",
+      );
+    }
+    if (what === 'elem') {
+      // Com 'strict-dynamic' o navegador ignora as fontes por endereço, então elas não abrem nada.
+      const strictDynamic = lower.includes("'strict-dynamic'");
+      const open = strictDynamic
+        ? []
+        : sources.filter(
+            (source) => source.anyHost || (source.kind === 'scheme' && OPEN_SCRIPT_SCHEMES.has(source.raw.toLowerCase())),
+          );
+      if (open.length > 0) problems.add(`libera scripts de qualquer origem (${open.map((source) => source.raw).join(' ')})`);
+    }
+  };
+
+  analyze(elemRaw, 'elem');
+  if (attrRaw) analyze(attrRaw, 'attr');
+  else problems.add('não limita handlers de evento em atributos (sem `script-src-attr`, `script-src` nem `default-src`)');
+  if (evalRaw?.some((token) => token.toLowerCase() === "'unsafe-eval'")) problems.add("usa 'unsafe-eval'");
+  return [...problems];
 }
 
 function checkCsp(headers: HeaderBag): ToolCheck {
@@ -257,18 +340,29 @@ function checkCsp(headers: HeaderBag): ToolCheck {
 
 // ---------------------------------------------------------------- clickjacking
 
-/** `frame-ancestors` que realmente restringe: 'none', 'self' ou origens específicas. `*` e esquemas soltos não. */
-function frameAncestorsRestrictive(tokens: string[]): boolean | null {
+interface AncestorVerdict {
+  restrictive: boolean;
+  /** Fontes fora da gramática de frame-ancestors (ex.: 'unsafe-inline', 'nonce-x', 'sha256-…'). */
+  invalid: string[];
+}
+
+/**
+ * `frame-ancestors` segue a gramática de ancestor-source-list (CSP3 §6.4.2): `'none'` SOZINHO, ou uma ou mais fontes
+ * que sejam esquema (`https:`), host (`exemplo.com.br`, `*.exemplo.com.br`, `*`) ou `'self'`.
+ * Restringe de verdade só com `'none'`, `'self'` e hosts específicos. `*`, esquema solto e qualquer token fora da
+ * gramática (palavras-chave como 'unsafe-inline', nonce, hash, 'none' misturado) NÃO contam como restrição.
+ */
+function assessFrameAncestors(tokens: string[]): AncestorVerdict | null {
   if (tokens.length === 0) return null; // diretiva vazia é inválida: o navegador a ignora
-  const lower = tokens.map((token) => token.toLowerCase());
-  const real = lower.length > 1 ? lower.filter((token) => token !== "'none'") : lower; // 'none' misturado é ignorado
-  if (real.length === 1 && real[0] === "'none'") return true;
-  return real.every((token) => {
-    if (token === "'self'") return true;
-    if (token.endsWith(':') && !token.includes('/')) return false; // esquema solto: https:, data:...
-    const host = token.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split(/[/:]/)[0];
-    return host !== '*' && host !== '';
-  });
+  const sources = tokens.map(classifySource);
+  const invalid = sources
+    .filter((source) => !['none', 'self', 'scheme', 'host'].includes(source.kind))
+    .map((source) => source.raw);
+  if (sources.length > 1 && sources.some((source) => source.kind === 'none')) invalid.push("'none' junto de outras fontes");
+  if (invalid.length > 0) return { restrictive: false, invalid };
+  if (sources.length === 1 && sources[0].kind === 'none') return { restrictive: true, invalid };
+  const restrictive = sources.every((source) => source.kind === 'self' || (source.kind === 'host' && !source.anyHost));
+  return { restrictive, invalid };
 }
 
 function checkFraming(headers: HeaderBag): ToolCheck {
@@ -277,8 +371,8 @@ function checkFraming(headers: HeaderBag): ToolCheck {
   const policies = parsePolicies(headers.all('content-security-policy'));
   const verdicts = policies
     .filter((policy) => policy.has('frame-ancestors'))
-    .map((policy) => frameAncestorsRestrictive(policy.get('frame-ancestors') ?? []))
-    .filter((verdict): verdict is boolean => verdict !== null);
+    .map((policy) => assessFrameAncestors(policy.get('frame-ancestors') ?? []))
+    .filter((verdict): verdict is AncestorVerdict => verdict !== null);
 
   const xfoTokens = headers
     .all('x-frame-options')
@@ -298,7 +392,7 @@ function checkFraming(headers: HeaderBag): ToolCheck {
 
   if (verdicts.length > 0) {
     // Os navegadores modernos seguem o frame-ancestors e ignoram o X-Frame-Options quando os dois existem.
-    if (verdicts.some(Boolean)) {
+    if (verdicts.some((verdict) => verdict.restrictive)) {
       return check(base, 'ok', evidence, 'A CSP restringe quais sites podem exibir esta página dentro de um quadro (frame-ancestors).');
     }
     if (xfoValid) {
@@ -310,11 +404,14 @@ function checkFraming(headers: HeaderBag): ToolCheck {
         fix,
       );
     }
+    const invalid = verdicts.flatMap((verdict) => verdict.invalid);
     return check(
       base,
       'fail',
       evidence,
-      'O `frame-ancestors` da CSP libera qualquer site (ou não restringe nada), então outro site pode exibir esta página escondida num quadro.',
+      invalid.length > 0
+        ? `O \`frame-ancestors\` tem valor que não é uma origem válida (${clean(invalid.join(' '), 80)}), então não contamos como proteção.`
+        : 'O `frame-ancestors` da CSP libera qualquer site (ou não restringe nada), então outro site pode exibir esta página escondida num quadro.',
       fix,
     );
   }
@@ -605,7 +702,7 @@ export function createHeadersRunner(options: HeadersRunnerOptions = {}): ToolRun
   return async function headersRunner(context: ToolContext): Promise<ToolRunnerOutput> {
     let result: Awaited<ReturnType<ToolContext['fetch']>>;
     try {
-      // maxBytes 0: o corpo da página nunca é lido.
+      // maxBytes 0: o transporte fecha a conexão ao receber os cabeçalhos; o corpo é descartado (nunca guardado nem analisado).
       result = await context.fetch(`https://${context.target}/`, { method: 'GET', timeoutMs, maxBytes: 0 });
     } catch (error) {
       if (context.signal.aborted) throw new ToolError('target_timeout');

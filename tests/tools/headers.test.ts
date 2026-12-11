@@ -142,7 +142,7 @@ describe('headers: site bem configurado', () => {
 });
 
 describe('headers: uma requisição, só cabeçalhos, nunca o conteúdo', () => {
-  it('faz um único GET em https://<alvo>/ com 5 s e sem pedir corpo (maxBytes 0)', async () => {
+  it('faz um único GET em https://<alvo>/ com 5 s, pedindo 0 bytes de corpo (maxBytes 0)', async () => {
     const { calls } = await run(GOOD);
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, `https://${D}/`);
@@ -238,6 +238,58 @@ describe('headers: CSP', () => {
     });
   }
 
+  const effective: Array<[string, string, CheckStatus]> = [
+    ['exemplo do revisor: script-src-elem * e script-src-attr unsafe-inline sobre default-src none', "default-src 'none'; script-src-elem *; script-src-attr 'unsafe-inline'", 'partial'],
+    ['script-src-elem * sobrepõe um script-src restrito', "script-src 'self'; script-src-elem *", 'partial'],
+    ['script-src-elem restrito sobrepõe script-src aberto (e attr restrito)', "script-src *; script-src-elem 'self'; script-src-attr 'none'", 'ok'],
+    ["script-src-attr 'unsafe-inline' sobrepõe um script-src forte", "script-src 'self'; script-src-attr 'unsafe-inline'", 'partial'],
+    ["script-src-attr 'none' sobre script-src forte", "script-src 'self'; script-src-attr 'none'", 'ok'],
+    ["script-src-attr com unsafe-inline e nonce: o navegador ignora o inline", "script-src 'self'; script-src-attr 'unsafe-inline' 'nonce-q1'", 'ok'],
+    ['só script-src-elem restrito: handlers ficam sem limite (sem fallback)', "script-src-elem 'self'", 'partial'],
+    ['só script-src-attr restrito: scripts de elemento ficam sem limite', "script-src-attr 'none'", 'partial'],
+    ['default-src com unsafe-inline herdado por elem e attr', "default-src 'self' 'unsafe-inline'", 'partial'],
+    ['elem e attr próprios, restritos, sem script-src', "default-src 'self'; script-src-elem 'self'; script-src-attr 'none'", 'ok'],
+    ['elem restrito, mas default-src com unsafe-inline herdado só pelo attr', "default-src 'unsafe-inline'; script-src-elem 'self'", 'partial'],
+    ["unsafe-eval em script-src continua valendo com elem/attr restritos", "script-src 'self' 'unsafe-eval'; script-src-elem 'self'; script-src-attr 'none'", 'partial'],
+    ["sem unsafe-eval em script-src, elem e attr restritos", "script-src 'self'; script-src-elem 'self'; script-src-attr 'none'", 'ok'],
+    ['script-src-elem com https: solto', "script-src 'self'; script-src-elem https:", 'partial'],
+    ['script-src-elem com strict-dynamic e nonce ignora o https: de reserva', "script-src 'self'; script-src-elem 'nonce-q1' 'strict-dynamic' https:", 'ok'],
+    ['fonte desconhecida entre aspas: conservador', "script-src 'self' 'fonte-que-nao-existe'", 'partial'],
+    ['fonte ilegível no script-src-attr: conservador', "script-src 'self'; script-src-attr 'none' %%%", 'partial'],
+    ['fonte ilegível no default-src: conservador', "default-src 'self' http://", 'partial'],
+    ['nonce com valor vazio é ilegível', "script-src 'self' 'nonce-'", 'partial'],
+    ['hash com algoritmo inválido é ilegível', "script-src 'self' 'sha1-AbCd='", 'partial'],
+    ["lista vazia (script-src sem fontes) equivale a 'none': restritivo", 'script-src; script-src-attr', 'ok'],
+  ];
+  for (const [name, value, expected] of effective) {
+    it(`CSP efetiva: ${name} → ${expected}`, async () => {
+      assert.equal(await statusOf('csp', headers({ 'content-security-policy': value })), expected);
+    });
+  }
+
+  it('o motivo cita o que realmente falhou (elem e attr separados)', async () => {
+    const { byId } = await run(
+      headers({ 'content-security-policy': "default-src 'none'; script-src-elem *; script-src-attr 'unsafe-inline'" }),
+    );
+    assert.equal(byId('csp').status, 'partial');
+    assert.ok(byId('csp').explanation.includes('qualquer origem (*)'), byId('csp').explanation);
+    assert.ok(byId('csp').explanation.includes('script-src-attr'), byId('csp').explanation);
+  });
+
+  it('com várias políticas, uma fraca em handlers não anula outra que bloqueia tudo', async () => {
+    assert.equal(
+      await statusOf('csp', headers({ 'content-security-policy': ["script-src 'self'; script-src-attr 'unsafe-inline'", "script-src 'self'; script-src-attr 'none'"] })),
+      'ok',
+    );
+  });
+
+  it('com várias políticas ilegíveis ou fracas, continua parcial', async () => {
+    assert.equal(
+      await statusOf('csp', headers({ 'content-security-policy': ["script-src 'self' 'bogus'", "script-src-elem *; script-src 'self'"] })),
+      'partial',
+    );
+  });
+
   it('ausente → fail', async () => {
     const { byId } = await run(headers({}, ['content-security-policy']));
     assert.equal(byId('csp').status, 'fail');
@@ -331,7 +383,21 @@ describe('headers: clickjacking (X-Frame-Options / frame-ancestors)', () => {
     ['origem específica', 'frame-ancestors https://parceiro.com.br', 'ok'],
     ['curinga de subdomínio', 'frame-ancestors https://*.exemplo.com.br', 'ok'],
     ["'self' mais origem", "frame-ancestors 'self' https://parceiro.com.br", 'ok'],
-    ["'none' misturado com origem é ignorado, vale a origem", "frame-ancestors 'none' https://parceiro.com.br", 'ok'],
+    ["'none' junto de origem viola a gramática: NÃO é restrito", "frame-ancestors 'none' https://parceiro.com.br", 'fail'],
+    ["'none' em maiúsculas", "frame-ancestors 'NONE'", 'ok'],
+    ["palavra-chave 'unsafe-inline': fora da gramática", "frame-ancestors 'unsafe-inline'", 'fail'],
+    ["'unsafe-eval': fora da gramática", "frame-ancestors 'unsafe-eval'", 'fail'],
+    ["'strict-dynamic': fora da gramática", "frame-ancestors 'strict-dynamic'", 'fail'],
+    ["nonce: fora da gramática", "frame-ancestors 'nonce-abc123'", 'fail'],
+    ["hash: fora da gramática", "frame-ancestors 'sha256-AbCdEf=='", 'fail'],
+    ["'self' junto de 'unsafe-inline': um token inválido derruba", "frame-ancestors 'self' 'unsafe-inline'", 'fail'],
+    ["'self' junto de nonce: um token inválido derruba", "frame-ancestors 'self' 'nonce-x'", 'fail'],
+    ["palavra-chave desconhecida", "frame-ancestors 'qualquer-coisa'", 'fail'],
+    ["javascript: não é origem", "frame-ancestors javascript:alert(1)", 'fail'],
+    ["porta inválida", "frame-ancestors https://exemplo.com.br:abc", 'fail'],
+    ["host com porta e caminho válidos", "frame-ancestors https://parceiro.com.br:8443/app", 'ok'],
+    ["host sem esquema", "frame-ancestors parceiro.com.br", 'ok'],
+    ["*:porta é curinga", "frame-ancestors *:443", 'fail'],
     ['curinga *: NÃO é restrito', 'frame-ancestors *', 'fail'],
     ['https: solto: NÃO é restrito', 'frame-ancestors https:', 'fail'],
     ['http: https: soltos: NÃO é restrito', 'frame-ancestors http: https:', 'fail'],
@@ -352,6 +418,31 @@ describe('headers: clickjacking (X-Frame-Options / frame-ancestors)', () => {
     );
     assert.equal(byId('framing').status, 'fail');
     assert.ok(byId('framing').explanation.includes('relatório'));
+  });
+
+  it("frame-ancestors com token fora da gramática: a explicação diz que o valor é inválido", async () => {
+    const { byId } = await run(noCsp({ 'content-security-policy': "frame-ancestors 'unsafe-inline'" }));
+    assert.equal(byId('framing').status, 'fail');
+    assert.ok(byId('framing').explanation.includes('não é uma origem válida'), byId('framing').explanation);
+    assert.ok(byId('framing').explanation.includes("'unsafe-inline'"));
+  });
+
+  it("'none' junto de outra fonte: a explicação aponta o problema de gramática", async () => {
+    const { byId } = await run(noCsp({ 'content-security-policy': "frame-ancestors 'none' https://parceiro.com.br" }));
+    assert.equal(byId('framing').status, 'fail');
+    assert.ok(byId('framing').explanation.includes("'none' junto de outras fontes"), byId('framing').explanation);
+  });
+
+  it("frame-ancestors inválido com X-Frame-Options válido: parcial, nunca ok", async () => {
+    const { byId } = await run(noCsp({ 'content-security-policy': "frame-ancestors 'nonce-x'", 'x-frame-options': 'DENY' }));
+    assert.equal(byId('framing').status, 'partial');
+  });
+
+  it("uma política com frame-ancestors restrito vale mesmo que outra tenha token inválido (as duas se aplicam)", async () => {
+    assert.equal(
+      await statusOf('framing', noCsp({ 'content-security-policy': ["frame-ancestors 'unsafe-inline'", "frame-ancestors 'none'"] })),
+      'ok',
+    );
   });
 
   it('frame-ancestors * com X-Frame-Options DENY: parcial (o navegador moderno segue a CSP)', async () => {

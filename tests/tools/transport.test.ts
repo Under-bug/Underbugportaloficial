@@ -7,6 +7,7 @@ import { nodeTransport } from '../../server-lib/tools/transport.js';
 /** Servidor local em 127.0.0.1: nenhuma chamada externa. Só valida o comportamento do transporte real. */
 let server: http.Server;
 let port: number;
+let pendingBodyClosed = false;
 let lastRequest: { host?: string; userAgent?: string; url?: string; method?: string } = {};
 
 before(async () => {
@@ -19,6 +20,13 @@ before(async () => {
     } else if (req.url?.startsWith('/redirect')) {
       res.writeHead(302, { Location: 'http://127.0.0.1:1/nao-seguir' });
       res.end();
+    } else if (req.url?.startsWith('/corpo-pendente')) {
+      // cabeçalhos enviados, corpo que nunca chega. Só um cliente que não espera pelo corpo consegue concluir.
+      res.writeHead(200, { 'X-Teste': 'cabecalhos' });
+      res.flushHeaders(); // sem enviar nenhum byte de corpo
+      res.on('close', () => {
+        pendingBodyClosed = true;
+      });
     } else if (req.url?.startsWith('/trava')) {
       // nunca responde
     } else {
@@ -62,6 +70,19 @@ describe('nodeTransport (servidor local, sem rede externa)', () => {
     const response = await nodeTransport(request('/grande', { maxBytes: 1000 }));
     assert.equal(response.body.length, 1000);
     assert.equal(response.truncated, true);
+  });
+
+  it('maxBytes 0: devolve os cabeçalhos sem esperar o corpo, descarta o que chegou e fecha a conexão', async () => {
+    pendingBodyClosed = false;
+    const started = Date.now();
+    const response = await nodeTransport(request('/corpo-pendente', { maxBytes: 0, timeoutMs: 2500 }));
+    assert.ok(Date.now() - started < 2000, 'não ficou esperando o corpo terminar');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers['x-teste'], 'cabecalhos');
+    assert.equal(response.body.length, 0, 'nenhum byte do corpo é guardado');
+    assert.equal(response.truncated, true);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(pendingBodyClosed, true, 'a conexão foi encerrada do nosso lado');
   });
 
   it('não segue redirects: devolve o 302 com Location', async () => {
