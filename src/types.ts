@@ -1,6 +1,8 @@
 export type ViewName = 'home' | 'plataforma' | 'servicos' | 'conteudo' | 'sobre' | 'contato' | 'politica' | 'termos' | 'parceiros' | 'carreira' | 'ferramentas'
   // Telas da V2 ainda sem implementação (renderizam um shell de desenvolvimento) e a 404.
-  | 'solucoes' | 'pilar' | 'pacotes' | 'pequenos-negocios' | 'artigo' | 'nao-encontrado';
+  | 'solucoes' | 'pilar' | 'pacotes' | 'pequenos-negocios' | 'artigo' | 'nao-encontrado'
+  // Páginas de erro 400, 401, 403, 429, 500, 502, 503 e 504 (rota /erro/:codigo).
+  | 'erro';
 
 export type PlatformId = 'secmaturity' | 'explainer' | 'recondark' | 'vulnscan';
 

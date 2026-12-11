@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { PlatformId, ServiceId, ViewName } from './types';
+import { ErrorCode, isErrorCode } from './views/ErroView';
 
 /**
  * Roteamento por History API, sem dependência externa.
@@ -14,6 +15,8 @@ export interface Route {
   serviceId?: ServiceId;
   /** Parâmetro de telas ainda sem implementação (pilar ou slug do artigo). */
   param?: string;
+  /** Código HTTP mostrado pelas páginas de erro (/erro/:codigo). */
+  errorCode?: ErrorCode;
 }
 
 const PLATFORM_IDS: PlatformId[] = ['secmaturity', 'explainer', 'recondark', 'vulnscan'];
@@ -47,6 +50,7 @@ const VIEW_PATHS: Record<ViewName, string> = {
   politica: '/politica-de-privacidade',
   termos: '/termos-de-uso',
   'nao-encontrado': '/404',
+  erro: '/erro/500',
 };
 
 /** Telas da V2 que ainda são shell de desenvolvimento. */
@@ -78,9 +82,15 @@ export function parsePath(pathname: string): Route {
   // Rotas sem parâmetro (as que apontam para o mesmo caminho de outra tela são tratadas abaixo).
   if (parts.length === 1) {
     const entry = (Object.keys(VIEW_PATHS) as ViewName[]).find(
-      (v) => v !== 'pilar' && v !== 'artigo' && v !== 'nao-encontrado' && VIEW_PATHS[v] === path,
+      (v) => v !== 'pilar' && v !== 'artigo' && v !== 'nao-encontrado' && v !== 'erro' && VIEW_PATHS[v] === path,
     );
     if (entry) return { view: entry, path };
+  }
+
+  if (first === 'erro' && parts.length === 2 && /^\d{3}$/.test(second)) {
+    const code = Number(second);
+    if (code === 404) return NOT_FOUND;
+    return isErrorCode(code) ? { view: 'erro', path, errorCode: code } : NOT_FOUND;
   }
 
   if (first === 'solucoes') {
