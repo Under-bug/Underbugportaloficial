@@ -67,7 +67,13 @@ function useNow(active: boolean, until?: number): number {
 
 export default function FerramentasView({ navigateTo }: FerramentasViewProps) {
   // Link "refazer" do e-mail: só pré-preenche (não executa o teste).
-  const [revokeToken] = useState(() => (typeof window === 'undefined' || !ENABLED_NOTICE ? null : parseRevokeToken(window.location.search)));
+  const [revokeToken] = useState(() => {
+    if (typeof window === 'undefined' || !ENABLED_NOTICE) return null;
+    const found = parseRevokeToken(window.location.hash);
+    // Tira o token da barra de endereço/histórico assim que lido (fica só na memória desta página).
+    if (found) window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`);
+    return found;
+  });
   const [prefill] = useState(() => (typeof window === 'undefined' ? null : parsePrefill(window.location.search)));
   const [activeTool, setActiveTool] = useState<ToolId>(prefill?.tool ?? 'domain');
   const [targets, setTargets] = useState<Record<ToolId, string>>({

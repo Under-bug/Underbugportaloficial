@@ -95,7 +95,7 @@ export function buildReport(result: ToolResult, name: string, siteUrl: string, r
       relatorio_texto: textParts.join('\n\n'),
       relatorio_html: `<ol>${htmlParts.join('')}</ol>`,
       link_refazer: link,
-      link_revogar: `${siteUrl}/ferramentas-gratis?revogar=${revokeToken}`,
+      link_revogar: `${siteUrl}/ferramentas-gratis#revogar=${revokeToken}`,
     },
     crm: { tool: result.tool, target: result.target, score: result.score, alerts },
   };

@@ -5,7 +5,7 @@ import { formatCountdown, isRateLimited } from '../lib/toolsClient';
 import type { TurnstileHandle } from './TurnstileWidget';
 
 interface ReportRevokePanelProps {
-  /** Token do link "revogar" recebido no relatório (?revogar=...). Sem ele esta tela nem aparece. */
+  /** Token do link "revogar" recebido no relatório (#revogar=...). Sem ele esta tela nem aparece. */
   token: string;
   turnstileRef: RefObject<TurnstileHandle | null>;
   hasTurnstile: boolean;

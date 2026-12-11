@@ -161,8 +161,8 @@ describe('revokeReport', () => {
 
 describe('token do link de revogação', () => {
   it('aceita só o formato emitido pelo servidor', () => {
-    assert.equal(parseRevokeToken(`?revogar=${TOKEN}`), TOKEN);
-    for (const search of ['', '?revogar=', '?revogar=abc', `?revogar=${TOKEN}x`, `?revogar=${TOKEN.toUpperCase()}`, '?revogar=<script>']) {
+    assert.equal(parseRevokeToken(`#revogar=${TOKEN}`), TOKEN);
+    for (const search of ['', '#revogar=', '#revogar=abc', `#revogar=${TOKEN}x`, `#revogar=${TOKEN.toUpperCase()}`, '#revogar=<script>', `?revogar=${TOKEN}`]) {
       assert.equal(parseRevokeToken(search), null, search);
     }
   });
@@ -193,11 +193,13 @@ describe('tela: o relatório nunca sai sozinho', () => {
 
   it('a revogação só aparece com o gate ligado e o token do link; só envia no submit, sempre com o token', () => {
     const view = read('src/views/FerramentasView.tsx');
-    assert.match(view, /!ENABLED_NOTICE \? null : parseRevokeToken/);
+    assert.match(view, /!ENABLED_NOTICE\) return null;/);
     assert.match(view, /revokeToken && <ReportRevokePanel token=\{revokeToken\}/);
     const panel = read('src/components/ReportRevokePanel.tsx');
     assert.equal((panel.match(/revokeReport\(/g) ?? []).length, 1);
     assert.match(panel, /revokeReport\(\{ email, token,/);
+    assert.match(view, /parseRevokeToken\(window\.location\.hash\)/);
+    assert.match(view, /history\.replaceState/, 'o token sai da barra de endereço logo após a leitura');
     assert.match(panel, /async function submit\(/);
     assert.doesNotMatch(panel, /useEffect\([^)]*revokeReport/);
   });

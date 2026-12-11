@@ -559,6 +559,63 @@ describe('lead: revogação com prova de controle do e-mail', () => {
     assert.equal(calls.revoke.length, 1);
   });
 
+  it('pedidos simultâneos com o mesmo link: só um revoga (reserva atômica antes do HubSpot)', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { deps, calls } = await setup({}, {
+      async revokeConsent(email, at) {
+        await gate; // mantém o primeiro em andamento enquanto os outros chegam
+        calls.revoke.push({ email, at });
+        return true;
+      },
+    });
+    const token = tokenFor();
+    const pending = [1, 2, 3].map((n) => revoke(deps, token, EMAIL, `198.51.100.${n}`));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    const responses = await Promise.all(pending);
+    assert.equal(responses.filter((r) => r.status === 200).length, 1);
+    assert.equal(responses.filter((r) => r.status === 400 && codeOf(r) === 'invalid_token').length, 2);
+    assert.equal(calls.revoke.length, 1);
+  });
+
+  it('armazenamento indisponível na reserva: não revoga e não declara sucesso', async () => {
+    const { deps, calls, store } = await setup();
+    store.setIfAbsent = async () => {
+      throw new Error('redis fora');
+    };
+    const response = await revoke(deps, tokenFor());
+    assert.equal(response.status, 503);
+    assert.equal(calls.order.length, 0);
+  });
+
+  it('falha ao consumir o token depois de revogar: não declara sucesso (503)', async () => {
+    const { deps, calls, store } = await setup();
+    store.set = async () => {
+      throw new Error('redis fora');
+    };
+    const response = await revoke(deps, tokenFor());
+    assert.equal(response.status, 503);
+    assert.equal(calls.revoke.length, 1, 'a revogação foi aplicada (idempotente)');
+  });
+
+  it('falha do HubSpot e da liberação da reserva: devolve o erro do HubSpot e o link só volta depois da reserva expirar', async () => {
+    let now = T0;
+    const { deps, store } = await setup({ now: () => new Date(now) }, {
+      async revokeConsent() {
+        throw new ToolError('report_failed');
+      },
+    });
+    store.del = async () => {
+      throw new Error('redis fora');
+    };
+    const token = tokenFor();
+    assert.equal(codeOf(await revoke(deps, token)), 'report_failed');
+    assert.equal(codeOf(await revoke(deps, token, EMAIL, '203.0.113.50')), 'invalid_token', 'reserva ainda ativa');
+  });
+
   it('mesma resposta exista ou não o contato (sem enumeração de cadastrados)', async () => {
     const existing = await setup();
     const none = fakeHubspot({}, false);
@@ -582,10 +639,10 @@ describe('lead: revogação com prova de controle do e-mail', () => {
     const { deps, calls } = await setup();
     assert.equal((await send(deps, payload())).status, 200);
     const link = calls.send[0].customProperties.link_revogar;
-    assert.ok(link.startsWith(`${SITE}/ferramentas-gratis?revogar=`));
+    assert.ok(link.startsWith(`${SITE}/ferramentas-gratis#revogar=`));
     assert.equal(link.includes('@'), false);
     assert.equal(link.includes(encodeURIComponent(EMAIL)), false);
-    const token = link.split('revogar=')[1];
+    const token = link.split('#revogar=')[1];
     assert.ok(verifyRevokeToken(CONFIG.tokenSecret, EMAIL, token, T0));
     assert.equal(verifyRevokeToken(CONFIG.tokenSecret, 'outra@exemplo.org', token, T0), null);
   });

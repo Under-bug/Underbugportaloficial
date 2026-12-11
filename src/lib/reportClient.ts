@@ -133,8 +133,8 @@ export function parsePrefill(search: string): { tool: ToolId; target: string } |
   return { tool, target };
 }
 
-/** Token do link "revogar" do relatório (?revogar=<exp>.<nonce>.<assinatura>). Só valida o formato; quem confere é o servidor. */
-export function parseRevokeToken(search: string): string | null {
-  const token = new URLSearchParams(search).get('revogar');
+/** Token do link "revogar" do relatório (#revogar=<exp>.<nonce>.<assinatura>, no fragmento: não vai em logs de servidor nem em Referer). Só valida o formato; quem confere é o servidor. */
+export function parseRevokeToken(hash: string): string | null {
+  const token = (hash.startsWith('#') ? new URLSearchParams(hash.slice(1)) : new URLSearchParams()).get('revogar');
   return token && /^\d{10}\.[0-9a-f]{32}\.[0-9a-f]{64}$/.test(token) ? token : null;
 }

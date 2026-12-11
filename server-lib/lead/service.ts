@@ -11,6 +11,9 @@ import type { HubSpotAdapter } from './hubspot.js';
 import { buildReport } from './report.js';
 import { createRevokeToken, verifyRevokeToken } from './revoke-token.js';
 
+/** Duração da reserva do token enquanto o HubSpot responde (liberada se falhar). */
+const REVOKE_RESERVATION_SECONDS = 120;
+
 export const LEAD_LIMITS = { ipPerHour: 5, ipPerDay: 15, emailPerHour: 3 } as const;
 
 export interface LeadDeps {
@@ -132,20 +135,34 @@ export async function handleLeadRequest(deps: LeadDeps, request: LeadHttpRequest
       // Sem token válido (assinado para ESTE e-mail, no prazo e ainda não usado) nada é alterado: quem só conhece o e-mail não revoga.
       const verified = verifyRevokeToken(config.tokenSecret, email, body.token, deps.now().getTime());
       if (!verified) throw new ToolError('invalid_token');
+      // Reserva ATÔMICA do token (SET NX EX) antes de qualquer chamada ao HubSpot: pedidos concorrentes com o mesmo
+      // link não passam juntos e, se o armazenamento falhar, não há revogação nem sucesso (fail-closed).
       const usedKey = `rv:used:${verified.nonce}`;
-      let alreadyUsed: string | null;
+      let reserved: boolean;
       try {
-        alreadyUsed = await store.get(usedKey);
+        reserved = await store.setIfAbsent(usedKey, 'reserved', REVOKE_RESERVATION_SECONDS);
       } catch {
         throw new ToolError('service_unavailable');
       }
-      if (alreadyUsed) throw new ToolError('invalid_token');
-      await hubspot.revokeConsent(email, at);
-      // Só marca como usado depois de o HubSpot confirmar: se falhar, a pessoa pode tentar de novo com o mesmo link.
+      if (!reserved) throw new ToolError('invalid_token');
       try {
-        await store.set(usedKey, '1', verified.ttlSeconds);
+        await hubspot.revokeConsent(email, at);
+      } catch (error) {
+        // Falha do HubSpot: libera a reserva para a pessoa tentar de novo. Se a liberação falhar, a reserva expira sozinha.
+        try {
+          await store.del(usedKey);
+        } catch {
+          console.error('lead: falha ao liberar reserva do token');
+        }
+        throw error;
+      }
+      // Confirmado: consome pelo prazo todo do token. Se não der para garantir o consumo, não declara sucesso
+      // (a revogação já foi aplicada e é idempotente; um novo pedido depois da reserva expirar é inofensivo).
+      try {
+        await store.set(usedKey, 'used', verified.ttlSeconds);
       } catch {
-        console.error('lead: falha ao marcar token usado');
+        console.error('lead: falha ao consumir token');
+        throw new ToolError('service_unavailable');
       }
       // Mesma resposta exista ou não o contato: não revela quem está cadastrado.
       return { status: 200, headers: { ...BASE_HEADERS }, body: { ok: true } };
