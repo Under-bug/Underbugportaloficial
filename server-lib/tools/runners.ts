@@ -1,11 +1,13 @@
+import { createDomainRunner } from './domain.js';
 import type { ToolId } from './types.js';
 import type { ToolRunner } from './pipeline.js';
 
 /**
  * Registro das verificações reais de cada ferramenta.
  *
- * Vazio de propósito nesta fatia (API comum): enquanto uma ferramenta não tem runner, o endpoint responde
- * 501 "ainda não disponível". Nunca devolvemos nota, checagem ou evidência de exemplo.
- * Cada fatia seguinte registra aqui o runner da sua ferramenta (domain, cert, headers).
+ * Uma ferramenta sem runner responde 501 "ainda não disponível". Nunca devolvemos nota, checagem ou evidência
+ * de exemplo. Cada fatia registra aqui o runner da sua ferramenta: `domain` já existe; `cert` e `headers` virão.
  */
-export const RUNNERS: Partial<Record<ToolId, ToolRunner>> = {};
+export const RUNNERS: Partial<Record<ToolId, ToolRunner>> = {
+  domain: createDomainRunner(),
+};

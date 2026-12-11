@@ -116,10 +116,10 @@ describe('seleção do adaptador por ambiente', () => {
     const env = { VERCEL_ENV: 'production', UPSTASH_REDIS_REST_URL: 'https://a.test', UPSTASH_REDIS_REST_TOKEN: 't' };
     assert.equal(createDeps(env).store?.kind, 'redis');
   });
-  it('o runner real continua vazio e o Turnstile lê a variável de ambiente', () => {
+  it('os runners reais são só os implementados e o Turnstile lê a variável de ambiente', () => {
     const deps = createDeps({ TURNSTILE_SECRET_KEY: 'x' });
     assert.equal(deps.turnstileSecret, 'x');
-    assert.deepEqual(Object.keys(deps.runners), []);
+    assert.deepEqual(Object.keys(deps.runners), ['domain']);
     assert.equal(createDeps({}).turnstileSecret, undefined);
   });
 });

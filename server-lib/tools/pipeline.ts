@@ -32,7 +32,12 @@ export interface ToolContext {
   now: () => Date;
 }
 
-export type ToolRunner = (context: ToolContext) => Promise<ToolRunnerOutput>;
+/**
+ * Verificação de uma ferramenta. `connectsToTarget: false` declara que o runner NUNCA conecta ao alvo (só consulta
+ * serviços fixos, como DNS-over-HTTPS): então o pipeline não faz a pré-resolução A/AAAA do alvo pelo resolvedor
+ * do sistema, que serve só para quem vai se conectar a ele. Omitido = true (comportamento seguro por padrão).
+ */
+export type ToolRunner = ((context: ToolContext) => Promise<ToolRunnerOutput>) & { connectsToTarget?: boolean };
 
 export interface PipelineDeps {
   /** Verificações reais, por ferramenta. Ferramenta sem runner responde 501: nunca resultado inventado. */
@@ -249,7 +254,7 @@ export async function handleToolRequest(
     // A pré-validação de DNS e o runner dividem o MESMO prazo total (12 s) e o mesmo cancelamento.
     const output = await runWithDeadline(async (signal) => {
       // Falha cedo e com a mensagem certa (404/422) antes de gastar o runner. Erros daqui saem na hora.
-      await resolvePublicAddresses(deps.resolve, target.hostname);
+      if (runner.connectsToTarget !== false) await resolvePublicAddresses(deps.resolve, target.hostname);
       // dns.lookup não é cancelável: se terminou depois do prazo, o 504 já foi enviado e o runner nem começa.
       if (signal.aborted) throw new ToolError('target_timeout');
       return runner({
