@@ -27,7 +27,7 @@ export default function ConteudoView({ navigateTo }: ConteudoViewProps) {
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8" aria-label="Artigos">
         {ARTIGOS.length === 0 ? (
           <div className="rounded-2xl border border-brand-border bg-brand-card px-6 py-16 text-center space-y-6">
-            <p className="text-lg text-[#9CA3AF]">Ainda não há artigos publicados.</p>
+            <p className="text-lg text-[#9CA3AF]">O conteúdo do blog da V2 está em revisão.</p>
             <NavLink
               href="/"
               onNavigate={navigateTo}
