@@ -3,6 +3,7 @@ import path from "path";
 import dotenv from "dotenv";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
+import { createToolHandler } from "./server-lib/tools/http.js";
 
 dotenv.config();
 
@@ -197,6 +198,9 @@ app.post("/api/chat", async (req, res) => {
     res.json({ text: fallbackResponse, error: error?.message || "Erro de rede com o serviço de IA. Retornando resposta local.", simulated: true });
   }
 });
+
+// API das ferramentas gratuitas (mesmo núcleo dos handlers em api/tools/*)
+app.all("/api/tools/:tool", createToolHandler());
 
 // Serve frontend assets and hook dev middleware
 async function setupServer() {
