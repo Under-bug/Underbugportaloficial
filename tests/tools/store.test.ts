@@ -119,7 +119,7 @@ describe('seleção do adaptador por ambiente', () => {
   it('os runners reais são só os implementados e o Turnstile lê a variável de ambiente', () => {
     const deps = createDeps({ TURNSTILE_SECRET_KEY: 'x' });
     assert.equal(deps.turnstileSecret, 'x');
-    assert.deepEqual(Object.keys(deps.runners), ['domain', 'headers']);
+    assert.deepEqual(Object.keys(deps.runners).sort(), ['cert', 'domain', 'headers']);
     assert.equal(createDeps({}).turnstileSecret, undefined);
   });
 });

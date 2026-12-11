@@ -24,6 +24,7 @@ async function run(zone: Zone, options: RunOptions = {}) {
     tool: 'domain',
     target: options.target ?? D,
     registrableDomain: options.domain ?? D,
+    addresses: [],
     fetch: async () => {
       throw new Error('a ferramenta domain não pode conectar ao alvo');
     },
@@ -507,7 +508,7 @@ describe('domain: cancelamento (prazo total)', () => {
     const fake = makeFakeDoh(goodZone(D));
     const runner = createDomainRunner({ fetchFn: fake.fetchFn });
     await assert.rejects(
-      runner({ tool: 'domain', target: D, registrableDomain: D, fetch: async () => { throw new Error('x'); }, signal: controller.signal, now: () => new Date(0) }),
+      runner({ tool: 'domain', target: D, registrableDomain: D, addresses: [], fetch: async () => { throw new Error('x'); }, signal: controller.signal, now: () => new Date(0) }),
       (error: unknown) => error instanceof ToolError && error.code === 'target_timeout',
     );
     assert.equal(fake.calls.length, 0);
@@ -528,6 +529,7 @@ describe('domain: cancelamento (prazo total)', () => {
       tool: 'domain',
       target: D,
       registrableDomain: D,
+      addresses: [],
       fetch: async () => { throw new Error('x'); },
       signal: controller.signal,
       now: () => new Date(0),
