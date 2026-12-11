@@ -14,6 +14,7 @@ interface RunOptions {
   target?: string;
   domain?: string;
   controller?: AbortController;
+  onCheck?: ToolContext['onCheck'];
 }
 
 async function run(zone: Zone, options: RunOptions = {}) {
@@ -30,6 +31,7 @@ async function run(zone: Zone, options: RunOptions = {}) {
     },
     signal: controller.signal,
     now: () => new Date(0),
+    ...(options.onCheck ? { onCheck: options.onCheck } : {}),
   };
   const output = await runner(context);
   const byId = (id: string): ToolCheck => {
@@ -614,5 +616,26 @@ describe('domain: integrado ao pipeline', () => {
     const response = await post(deps, { target: D });
     assert.equal(response.status, 504);
     assert.equal(errorOf(response).code, 'target_timeout');
+  });
+});
+
+describe('domain: fluxo ao vivo (onCheck)', () => {
+  it('anuncia cada verificação uma vez, com os mesmos ids do resultado final, e "exists" antes das demais', async () => {
+    const seen: ToolCheck[] = [];
+    const { output } = await run(goodZone(D), { onCheck: (check) => seen.push(check) });
+    assert.equal(seen[0].id, 'exists');
+    assert.deepEqual([...seen.map((check) => check.id)].sort(), output.checks.map((check) => check.id).sort());
+    assert.equal(new Set(seen.map((check) => check.id)).size, seen.length);
+    for (const check of seen) {
+      const final = output.checks.find((item) => item.id === check.id);
+      assert.equal(check.status, final?.status);
+      assert.equal(check.evidence, final?.evidence);
+    }
+  });
+
+  it('o runner funciona igual sem onCheck', async () => {
+    const withHook = await run(goodZone(D), { onCheck: () => undefined });
+    const without = await run(goodZone(D));
+    assert.deepEqual(withHook.output, without.output);
   });
 });

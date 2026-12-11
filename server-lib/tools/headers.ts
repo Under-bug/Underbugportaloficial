@@ -728,6 +728,9 @@ export function createHeadersRunner(options: HeadersRunnerOptions = {}): ToolRun
       isolated(unscored('cdn'), () => checkCdn(headers)),
     ];
 
+    // A única espera de rede (a resposta do site) terminou: as verificações saem na ordem em que foram avaliadas.
+    for (const check of checks) context.onCheck?.({ ...check });
+
     const total = scoreChecks(checks);
     return {
       score: total ? total.score : null,

@@ -142,6 +142,7 @@ interface RunOptions {
   target?: string;
   domain?: string;
   controller?: AbortController;
+  onCheck?: ToolContext['onCheck'];
   now?: number;
   timeoutMs?: number;
   fetch?: ToolContext['fetch'];
@@ -160,6 +161,7 @@ async function run(options: RunOptions = {}) {
     fetch: options.fetch ?? http.fetch,
     signal: controller.signal,
     now: () => new Date(options.now ?? NOW),
+    ...(options.onCheck ? { onCheck: options.onCheck } : {}),
   };
   const output = await runner(context);
   const byId = (id: string): ToolCheck => {
@@ -1286,5 +1288,50 @@ describe('tls: sonda real isolada', { timeout: 30_000 }, () => {
     assert.equal(result.authorized, false);
     assert.ok(result.certificate && result.certificate.length > 100);
     assert.equal(result.protocol, 'TLSv1.3');
+  });
+});
+
+describe('cert: fluxo ao vivo (onCheck)', () => {
+  it('a cadeia sai primeiro; todos os itens saem uma vez e batem com o resultado final', async () => {
+    const seen: ToolCheck[] = [];
+    const { output } = await run({ onCheck: (check) => seen.push(check) });
+    assert.equal(seen[0].id, 'chain');
+    assert.deepEqual([...seen.map((check) => check.id)].sort(), output.checks.map((check) => check.id).sort());
+    assert.equal(new Set(seen.map((check) => check.id)).size, seen.length);
+    for (const check of seen) assert.equal(check.status, output.checks.find((item) => item.id === check.id)?.status);
+  });
+
+  it('o item de redirecionamento sai assim que termina, sem esperar as sondas de TLS antigo', async () => {
+    const seen: string[] = [];
+    let releaseLegacy: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseLegacy = resolve;
+    });
+    const base = fakeProbe({});
+    const probe: TlsProbe = async (options) => {
+      if (options.legacyCiphers) await gate;
+      return base.probe(options);
+    };
+    const pending = run({ probe, onCheck: (check) => seen.push(check.id) });
+    for (let i = 0; i < 50 && !seen.includes('http_redirect'); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(seen.includes('chain'));
+    assert.ok(seen.includes('http_redirect'), 'redirecionamento anunciado antes das sondas legadas');
+    assert.ok(!seen.includes('legacy'), 'sondas legadas ainda pendentes');
+    releaseLegacy();
+    await pending;
+    assert.ok(seen.includes('legacy'));
+  });
+
+  it('se o handshake falha, nada é anunciado', async () => {
+    const seen: ToolCheck[] = [];
+    await assert.rejects(
+      run({
+        onCheck: (check) => seen.push(check),
+        probe: async () => {
+          throw new TlsProbeError('ECONNREFUSED', 'recusado');
+        },
+      }),
+    );
+    assert.deepEqual(seen, []);
   });
 });

@@ -498,7 +498,13 @@ export function createDomainRunner(options: DomainRunnerOptions = {}): ToolRunne
     // SPF, DMARC e os demais valem para o domínio principal, mesmo que o visitante tenha digitado um subdomínio.
     const domain = context.registrableDomain;
 
-    const exists = await guarded(UNSCORED_BASE('exists'), signal, () => checkExists(query, domain, signal));
+    // Cada verificação é anunciada ao fluxo ao vivo assim que termina (cópia: o texto final pode ganhar um aviso depois).
+    const announce = (check: ToolCheck): ToolCheck => {
+      context.onCheck?.({ ...check });
+      return check;
+    };
+
+    const exists = announce(await guarded(UNSCORED_BASE('exists'), signal, () => checkExists(query, domain, signal)));
 
     const mxBase = SCORED_BASE('mx');
     const mail: { state: MailState } = { state: 'unknown' };
@@ -507,13 +513,13 @@ export function createDomainRunner(options: DomainRunnerOptions = {}): ToolRunne
         const result = await checkMx(query, domain, signal);
         mail.state = result.mail;
         return result.check;
-      }),
-      guarded(SCORED_BASE('spf'), signal, () => checkSpf(query, domain, signal)),
-      guarded(SCORED_BASE('dmarc'), signal, () => checkDmarc(query, domain, signal)),
-      guarded(SCORED_BASE('dkim'), signal, () => checkDkim(query, domain, signal, selectors)),
-      guarded(SCORED_BASE('dnssec'), signal, () => checkDnssec(query, domain, signal)),
-      guarded(SCORED_BASE('caa'), signal, () => checkCaa(query, domain, signal)),
-      guarded(UNSCORED_BASE('mtasts'), signal, () => checkMtaSts(query, domain, signal)),
+      }).then(announce),
+      guarded(SCORED_BASE('spf'), signal, () => checkSpf(query, domain, signal)).then(announce),
+      guarded(SCORED_BASE('dmarc'), signal, () => checkDmarc(query, domain, signal)).then(announce),
+      guarded(SCORED_BASE('dkim'), signal, () => checkDkim(query, domain, signal, selectors)).then(announce),
+      guarded(SCORED_BASE('dnssec'), signal, () => checkDnssec(query, domain, signal)).then(announce),
+      guarded(SCORED_BASE('caa'), signal, () => checkCaa(query, domain, signal)).then(announce),
+      guarded(UNSCORED_BASE('mtasts'), signal, () => checkMtaSts(query, domain, signal)).then(announce),
     ]);
 
     // "Ajusta os textos": sem MX, SPF e DMARC ainda importam, porque o domínio pode ser usado para enviar.

@@ -5,6 +5,8 @@ import {
   STATUS_INFO,
   TOOL_META,
   TOOL_ORDER,
+  ProgressEvent,
+  ToolCheck,
   ToolClientError,
   ToolId,
   ToolResult,
@@ -25,7 +27,8 @@ interface FerramentasViewProps {
 
 type Phase =
   | { kind: 'idle' }
-  | { kind: 'loading'; startedAt: number }
+  /** `started`: o servidor confirmou o início. `live`: verificações já concluídas, na ordem em que chegaram. */
+  | { kind: 'loading'; startedAt: number; started: boolean; live: ToolCheck[] }
   | { kind: 'done'; result: ToolResult }
   | { kind: 'error'; error: ToolClientError; retryAt?: number };
 
@@ -117,7 +120,8 @@ export default function FerramentasView({ navigateTo }: FerramentasViewProps) {
       abortRef.current[tool]?.abort();
       const controller = new AbortController();
       abortRef.current[tool] = controller;
-      setPhase(tool, { kind: 'loading', startedAt: Date.now() });
+      const startedAt = Date.now();
+      setPhase(tool, { kind: 'loading', startedAt, started: false, live: [] });
 
       let turnstileToken: string | undefined;
       if (TURNSTILE_SITE_KEY && turnstileRef.current) {
@@ -130,7 +134,18 @@ export default function FerramentasView({ navigateTo }: FerramentasViewProps) {
         if (controller.signal.aborted) return;
       }
 
-      const outcome = await runTool({ tool, target, turnstileToken, signal: controller.signal });
+      // Só entram na tela os eventos que o servidor enviou, na ordem em que chegaram.
+      const onProgress = (event: ProgressEvent) => {
+        if (controller.signal.aborted) return;
+        setPhases((current) => {
+          const now = current[tool];
+          if (now.kind !== 'loading' || now.startedAt !== startedAt) return current;
+          const next =
+            event.type === 'start' ? { ...now, started: true } : { ...now, live: [...now.live, event.check] };
+          return { ...current, [tool]: next };
+        });
+      };
+      const outcome = await runTool({ tool, target, turnstileToken, signal: controller.signal, onProgress });
       if (controller.signal.aborted) return;
 
       if ('result' in outcome) {
@@ -226,7 +241,30 @@ export default function FerramentasView({ navigateTo }: FerramentasViewProps) {
           {loading && (
             <div className="bg-brand-card border border-brand-border rounded-2xl p-5 text-sm text-[#9CA3AF]" role="status">
               <p className="text-white font-semibold">Verificando {targets[activeTool].trim()}…</p>
-              <p>Estamos consultando o endereço agora. Pode levar até 12 segundos. Tempo decorrido: {elapsed} s.</p>
+              <p>
+                {phase.started
+                  ? 'O servidor iniciou a verificação. As etapas aparecem abaixo conforme terminam.'
+                  : 'Aguardando o servidor iniciar a verificação.'}{' '}
+                Pode levar até 12 segundos. Tempo decorrido: {elapsed} s.
+              </p>
+              {phase.live.length > 0 && (
+                <ol className="mt-3 space-y-2" aria-label="Verificações concluídas até agora">
+                  {phase.live.map((item) => {
+                    const info = STATUS_INFO[item.status];
+                    return (
+                      <li key={item.id} className="flex flex-wrap items-center gap-2 border border-brand-border rounded-lg px-3 py-2">
+                        <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-xs font-semibold ${info.className}`}>
+                          <span aria-hidden="true">{info.symbol}</span>
+                          {info.label}
+                        </span>
+                        <span className="text-[#E5E7EB]">{item.label}</span>
+                        {item.evidence && <code className="font-mono text-xs text-[#9CA3AF] break-all">{item.evidence}</code>}
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+              <p className="mt-3 text-xs">A nota e o conceito só aparecem quando todas as verificações terminam.</p>
             </div>
           )}
         </div>

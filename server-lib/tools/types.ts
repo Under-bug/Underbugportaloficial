@@ -142,3 +142,17 @@ export class ToolError extends Error {
     this.retryAfterSeconds = retryAfterSeconds;
   }
 }
+
+/** Content-Type do fluxo de eventos (um JSON por linha). Pedido pelo cliente com `Accept: application/x-ndjson`. */
+export const TOOL_STREAM_CONTENT_TYPE = 'application/x-ndjson';
+
+/**
+ * Eventos do fluxo ao vivo. `start` abre o fluxo quando a verificação realmente começa; `check` sai quando uma
+ * verificação termina no servidor; o fluxo fecha com `result` (o mesmo ToolResult do endpoint JSON) ou `error`.
+ * Erros anteriores ao início (alvo inválido, limite, Turnstile, DNS) continuam como resposta HTTP JSON normal.
+ */
+export type ToolStreamEvent =
+  | { type: 'start'; tool: ToolId; target: string }
+  | { type: 'check'; check: ToolCheck }
+  | { type: 'result'; result: ToolResult }
+  | { type: 'error'; status: number; error: ToolErrorBody['error'] };

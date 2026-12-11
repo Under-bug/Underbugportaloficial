@@ -31,6 +31,7 @@ interface RunOptions {
   redirects?: string[];
   body?: Uint8Array;
   controller?: AbortController;
+  onCheck?: ToolContext['onCheck'];
   target?: string;
   domain?: string;
   timeoutMs?: number;
@@ -70,6 +71,7 @@ async function run(raw: RawHeaders, options: RunOptions = {}) {
     fetch: fetchImpl,
     signal: controller.signal,
     now: () => new Date(0),
+    ...(options.onCheck ? { onCheck: options.onCheck } : {}),
   };
   const output = await createHeadersRunner(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {})(context);
   const byId = (id: string): ToolCheck => {
@@ -932,5 +934,27 @@ describe('headers: com o safeFetch real (transporte falso, sem rede)', () => {
       now: () => new Date(0),
     };
     await assert.rejects(createHeadersRunner()(context), (error: unknown) => error instanceof ToolError && error.code === 'private_target');
+  });
+});
+
+describe('headers: fluxo ao vivo (onCheck)', () => {
+  it('anuncia as verificações na ordem avaliada, só depois da resposta, e sem repetir ids', async () => {
+    const seen: ToolCheck[] = [];
+    const { output } = await run({ 'x-content-type-options': 'nosniff' }, { onCheck: (check) => seen.push(check) });
+    assert.deepEqual(seen.map((check) => check.id), output.checks.map((check) => check.id));
+    assert.equal(new Set(seen.map((check) => check.id)).size, seen.length);
+  });
+
+  it('se a conexão falha, nada é anunciado', async () => {
+    const seen: ToolCheck[] = [];
+    await assert.rejects(
+      run({}, {
+        onCheck: (check) => seen.push(check),
+        fetchImpl: async () => {
+          throw new Error('falha de rede');
+        },
+      }),
+    );
+    assert.deepEqual(seen, []);
   });
 });

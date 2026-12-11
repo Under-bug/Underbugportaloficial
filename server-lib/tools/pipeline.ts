@@ -11,6 +11,7 @@ import {
   GRADES,
   TOOL_IDS,
   ToolError,
+  type ToolCheck,
   type ToolErrorBody,
   type ToolId,
   type ToolResult,
@@ -36,6 +37,11 @@ export interface ToolContext {
   /** Abortado quando o prazo total (12 s) estoura. Runners devem respeitá-lo em qualquer trabalho próprio. */
   signal: AbortSignal;
   now: () => Date;
+  /**
+   * Opcional. O runner chama quando UMA verificação termina (só dado real, nunca etapa simulada). O pipeline confere
+   * o formato, limita a quantidade e só repassa ao fluxo ao vivo; o resultado final continua sendo o retorno do runner.
+   */
+  onCheck?: (check: ToolCheck) => void;
 }
 
 /**
@@ -59,6 +65,16 @@ export interface PipelineDeps {
   now: () => Date;
   /** Prazo total por pedido (especificação: 12 s). */
   totalTimeoutMs: number;
+}
+
+/**
+ * Ganchos do fluxo ao vivo. `onStart` é chamado UMA vez, depois de todas as validações (limites, alvo, Turnstile, cache,
+ * DNS público) e logo antes do runner: só a partir daí a resposta vira fluxo. `signal` aborta quando o visitante fecha a conexão.
+ */
+export interface ToolStreamHooks {
+  onStart(info: { tool: ToolId; target: string }): void;
+  onCheck(check: ToolCheck): void;
+  signal?: AbortSignal;
 }
 
 export interface ToolHttpRequest {
@@ -101,6 +117,36 @@ function isText(value: unknown, max = 2000): value is string {
   return typeof value === 'string' && value.length <= max;
 }
 
+/** Confere e copia uma verificação; formato inesperado = null (nunca exibida). */
+export function sanitizeCheck(item: unknown): ToolCheck | null {
+  const check = item as Record<string, unknown>;
+  if (
+    !check ||
+    typeof check !== 'object' ||
+    !isText(check.id, 64) ||
+    !check.id ||
+    !isText(check.label) ||
+    !(CHECK_STATUSES as readonly string[]).includes(check.status as string) ||
+    typeof check.weight !== 'number' ||
+    !Number.isFinite(check.weight) ||
+    check.weight < 0 ||
+    !isText(check.evidence) ||
+    !isText(check.explanation) ||
+    (check.fix !== undefined && !isText(check.fix))
+  ) {
+    return null;
+  }
+  return {
+    id: check.id as string,
+    label: check.label as string,
+    status: check.status as ToolCheck['status'],
+    weight: check.weight as number,
+    evidence: check.evidence as string,
+    explanation: check.explanation as string,
+    ...(check.fix !== undefined ? { fix: check.fix as string } : {}),
+  };
+}
+
 /** Confere o formato do que o runner devolveu e copia só os campos do contrato. Formato inesperado = falha, nunca exibido. */
 export function sanitizeRunnerOutput(output: unknown): ToolRunnerOutput {
   const fail = (): never => {
@@ -115,33 +161,7 @@ export function sanitizeRunnerOutput(output: unknown): ToolRunnerOutput {
   if ((score === null) !== (grade === null)) fail();
 
   if (!Array.isArray(raw.checks) || raw.checks.length === 0 || raw.checks.length > 50) fail();
-  const checks = (raw.checks as unknown[]).map((item) => {
-    const check = item as Record<string, unknown>;
-    if (
-      !check ||
-      !isText(check.id, 64) ||
-      !check.id ||
-      !isText(check.label) ||
-      !(CHECK_STATUSES as readonly string[]).includes(check.status as string) ||
-      typeof check.weight !== 'number' ||
-      !Number.isFinite(check.weight) ||
-      check.weight < 0 ||
-      !isText(check.evidence) ||
-      !isText(check.explanation) ||
-      (check.fix !== undefined && !isText(check.fix))
-    ) {
-      return fail();
-    }
-    return {
-      id: check.id as string,
-      label: check.label as string,
-      status: check.status as ToolRunnerOutput['checks'][number]['status'],
-      weight: check.weight as number,
-      evidence: check.evidence as string,
-      explanation: check.explanation as string,
-      ...(check.fix !== undefined ? { fix: check.fix as string } : {}),
-    };
-  });
+  const checks = (raw.checks as unknown[]).map((item) => sanitizeCheck(item) ?? fail());
 
   // Nota só existe se alguma verificação real a sustenta.
   if (score !== null && !checks.some((check) => check.status !== 'not_verified' && check.status !== 'info')) fail();
@@ -167,6 +187,8 @@ export function sanitizeRunnerOutput(output: unknown): ToolRunnerOutput {
     ...(cta ? { cta } : {}),
   };
 }
+
+const MAX_STREAMED_CHECKS = 50;
 
 function cacheKey(tool: ToolId, hostname: string): string {
   return `cache:${tool}:${hostname}`;
@@ -196,21 +218,41 @@ async function writeCache(store: Store, key: string, result: ToolResult): Promis
  * Roda a tarefa com prazo. Ao estourar, ABORTA o sinal (cancela transporte e próximos saltos) e rejeita com 504.
  * Só encerrar a resposta não bastaria: a requisição externa continuaria consumindo runtime.
  */
-function runWithDeadline<T>(start: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
+function runWithDeadline<T>(
+  start: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+  clientSignal?: AbortSignal,
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const controller = new AbortController();
+    const finish = () => {
+      clearTimeout(timer);
+      clientSignal?.removeEventListener('abort', onClientGone);
+    };
+    // Visitante fechou a conexão: cancela o trabalho em curso (ninguém receberia o resultado).
+    const onClientGone = () => {
+      controller.abort();
+      finish();
+      reject(new ToolError('target_timeout'));
+    };
     const timer = setTimeout(() => {
       controller.abort();
+      finish();
       reject(new ToolError('target_timeout'));
     }, ms);
+    if (clientSignal?.aborted) {
+      onClientGone();
+      return;
+    }
+    clientSignal?.addEventListener('abort', onClientGone, { once: true });
     const task = start(controller.signal);
     task.then(
       (value) => {
-        clearTimeout(timer);
+        finish();
         resolve(value);
       },
       (error) => {
-        clearTimeout(timer);
+        finish();
         reject(error);
       },
     );
@@ -226,6 +268,7 @@ export async function handleToolRequest(
   deps: PipelineDeps,
   toolParam: string,
   request: ToolHttpRequest,
+  stream?: ToolStreamHooks,
 ): Promise<ToolHttpResponse> {
   try {
     if (request.method !== 'POST') throw new ToolError('method_not_allowed');
@@ -263,6 +306,30 @@ export async function handleToolRequest(
       const addresses = runner.connectsToTarget !== false ? await resolvePublicAddresses(deps.resolve, target.hostname) : [];
       // dns.lookup não é cancelável: se terminou depois do prazo, o 504 já foi enviado e o runner nem começa.
       if (signal.aborted) throw new ToolError('target_timeout');
+      let emitted = 0;
+      const seen = new Set<string>();
+      const onCheck = stream
+        ? (check: ToolCheck) => {
+            // Depois do prazo/abort nada mais sai; formato inválido, id repetido e excesso são descartados.
+            if (signal.aborted || emitted >= MAX_STREAMED_CHECKS) return;
+            const clean = sanitizeCheck(check);
+            if (!clean || seen.has(clean.id)) return;
+            seen.add(clean.id);
+            emitted += 1;
+            try {
+              stream.onCheck(clean);
+            } catch {
+              // falha ao escrever no fluxo não pode derrubar a verificação
+            }
+          }
+        : undefined;
+      if (stream) {
+        try {
+          stream.onStart({ tool, target: target.hostname });
+        } catch {
+          // idem
+        }
+      }
       return runner({
         tool,
         target: target.hostname,
@@ -271,8 +338,9 @@ export async function handleToolRequest(
         fetch: (url, options) => deps.safeFetch(url, { ...options, signal }),
         signal,
         now: deps.now,
+        ...(onCheck ? { onCheck } : {}),
       });
-    }, deps.totalTimeoutMs);
+    }, deps.totalTimeoutMs, stream?.signal);
 
     const result: ToolResult = {
       tool,

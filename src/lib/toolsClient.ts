@@ -121,6 +121,114 @@ export interface RunToolOptions {
   turnstileToken?: string;
   fetchFn?: typeof fetch;
   signal?: AbortSignal;
+  /**
+   * Quando informado, pede o fluxo ao vivo (NDJSON) e chama a função a cada evento REAL recebido do servidor.
+   * Sem fluxo (cache, erro de validação, servidor que não abre o fluxo), a resposta JSON de sempre é usada.
+   */
+  onProgress?: (event: ProgressEvent) => void;
+}
+
+/** Eventos de progresso entregues à tela: só o que o servidor enviou. */
+export type ProgressEvent = { type: 'start' } | { type: 'check'; check: ToolCheck };
+
+const STREAM_CONTENT_TYPE = 'application/x-ndjson';
+const MAX_STREAM_CHARS = 2_000_000;
+const MAX_LIVE_CHECKS = 50;
+
+const aborted = (): ToolOutcome => ({ ok: false, error: { code: 'aborted', status: 0, message: '' } });
+const interrupted = (): ToolOutcome => ({
+  ok: false,
+  error: { code: 'network_error', status: 0, message: FALLBACK_MESSAGES.network_error },
+});
+const invalid = (status: number): ToolOutcome => ({
+  ok: false,
+  error: { code: 'invalid_response', status, message: FALLBACK_MESSAGES.invalid_response },
+});
+
+/** Lê o fluxo NDJSON: cada linha é um evento. Termina em `result` ou `error`; fluxo cortado antes disso é falha de conexão. */
+async function readEventStream(
+  response: Response,
+  tool: ToolId,
+  onProgress: (event: ProgressEvent) => void,
+  signal?: AbortSignal,
+): Promise<ToolOutcome> {
+  let live = 0;
+  const handleLine = (line: string): ToolOutcome | null => {
+    if (!line.trim()) return null;
+    let event: unknown;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      return invalid(response.status);
+    }
+    if (!isRecord(event) || typeof event.type !== 'string') return invalid(response.status);
+    switch (event.type) {
+      case 'start':
+        onProgress({ type: 'start' });
+        return null;
+      case 'check':
+        if (!isCheck(event.check)) return invalid(response.status);
+        if (live < MAX_LIVE_CHECKS) {
+          live += 1;
+          onProgress({ type: 'check', check: event.check });
+        }
+        return null;
+      case 'result': {
+        const result = parseToolResult(event.result, tool);
+        return result ? { ok: true, result } : invalid(response.status);
+      }
+      case 'error': {
+        const status = typeof event.status === 'number' ? event.status : 500;
+        return { ok: false, error: parseError(status, { error: event.error }) };
+      }
+      default:
+        return null; // evento de um tipo que esta versão não conhece: ignorado
+    }
+  };
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let total = 0;
+  const feed = (chunk: string): ToolOutcome | null => {
+    total += chunk.length;
+    if (total > MAX_STREAM_CHARS) return invalid(response.status);
+    buffer += chunk;
+    let index = buffer.indexOf('\n');
+    while (index >= 0) {
+      const line = buffer.slice(0, index);
+      buffer = buffer.slice(index + 1);
+      const outcome = handleLine(line);
+      if (outcome) return outcome;
+      index = buffer.indexOf('\n');
+    }
+    return null;
+  };
+
+  if (!response.body) {
+    // Navegador sem leitura em fluxo: lê tudo e processa em ordem (sem progresso ao vivo, mas com o mesmo resultado).
+    try {
+      return feed(await response.text()) ?? handleLine(buffer) ?? interrupted();
+    } catch {
+      return signal?.aborted ? aborted() : interrupted();
+    }
+  }
+
+  const reader = response.body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const outcome = feed(decoder.decode(value, { stream: true }));
+      if (outcome) {
+        void reader.cancel().catch(() => undefined);
+        return outcome;
+      }
+    }
+    const tail = handleLine(buffer + decoder.decode());
+    return tail ?? interrupted();
+  } catch {
+    return signal?.aborted ? aborted() : interrupted();
+  }
 }
 
 export async function runTool(options: RunToolOptions): Promise<ToolOutcome> {
@@ -135,7 +243,10 @@ export async function runTool(options: RunToolOptions): Promise<ToolOutcome> {
   try {
     response = await fetchFn(`/api/tools/${tool}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(options.onProgress ? { Accept: STREAM_CONTENT_TYPE } : {}),
+      },
       body: JSON.stringify({ target, ...(turnstileToken ? { turnstileToken } : {}) }),
       signal,
     });
@@ -144,6 +255,10 @@ export async function runTool(options: RunToolOptions): Promise<ToolOutcome> {
       return { ok: false, error: { code: 'aborted', status: 0, message: '' } };
     }
     return { ok: false, error: { code: 'network_error', status: 0, message: FALLBACK_MESSAGES.network_error } };
+  }
+
+  if (response.ok && options.onProgress && (response.headers.get('content-type') ?? '').toLowerCase().includes(STREAM_CONTENT_TYPE)) {
+    return readEventStream(response, tool, options.onProgress, signal);
   }
 
   let body: unknown;

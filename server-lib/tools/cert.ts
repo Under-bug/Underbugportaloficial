@@ -613,6 +613,10 @@ export function createCertRunner(options: CertRunnerOptions = {}): ToolRunner {
       throw new ToolError(lastError?.code === 'ETIMEDOUT' ? 'target_timeout' : 'target_unreachable');
     }
 
+    // O handshake confiável terminou: a cadeia já pode ser anunciada ao fluxo ao vivo.
+    const chainCheck = checkChain(strict);
+    context.onCheck?.({ ...chainCheck });
+
     // 2) Sondas independentes, em paralelo, todas sob o mesmo sinal de abort.
     const legacyTasks = LEGACY_VERSIONS.map(async (version) => {
       try {
@@ -633,29 +637,42 @@ export function createCertRunner(options: CertRunnerOptions = {}): ToolRunner {
             return null; // não conseguimos ler o certificado rejeitado: os itens que dependem dele ficam "não verificados"
           });
 
-    const [legacy, diagnostic, redirectCheck] = await Promise.all([
-      Promise.all(legacyTasks),
-      diagnosticTask,
-      checkHttpRedirect(context, timeoutMs),
-    ]);
+    // Cada sonda anuncia o seu item assim que termina, sem esperar as outras.
+    const legacyDone = Promise.all(legacyTasks).then((legacy) => {
+      if (!aborted()) context.onCheck?.({ ...checkLegacy(legacy) });
+      return legacy;
+    });
+    const redirectDone = checkHttpRedirect(context, timeoutMs).then((check) => {
+      if (!aborted()) context.onCheck?.({ ...check });
+      return check;
+    });
+    // Certificado e dados do handshake: do handshake confiável, ou do de diagnóstico quando a verificação falhou.
+    const certDone = diagnosticTask.then((diagnostic) => {
+      const handshake = 'ok' in strict ? strict.ok : diagnostic;
+      const der = handshake?.certificate ?? null;
+      const cert = parseCertificate(der);
+      const validity = checkValidity(cert, context.now().getTime());
+      const nameCheck = checkName(target, cert);
+      const tls13 = checkTls13(handshake);
+      const key = checkKey(cert);
+      const info = infoChecks(cert, der, handshake);
+      if (!aborted()) for (const check of [nameCheck, validity.check, tls13, key, ...info]) context.onCheck?.({ ...check });
+      return { validity, nameCheck, tls13, key, info };
+    });
+
+    const [legacy, derived, redirectCheck] = await Promise.all([legacyDone, certDone, redirectDone]);
     if (aborted()) throw new ToolError('target_timeout');
 
-    // Certificado e dados do handshake: do handshake confiável, ou do de diagnóstico quando a verificação falhou.
-    const handshake = 'ok' in strict ? strict.ok : diagnostic;
-    const der = handshake?.certificate ?? null;
-    const cert = parseCertificate(der);
-
-    const validity = checkValidity(cert, context.now().getTime());
-    const nameCheck = checkName(target, cert);
+    const { validity, nameCheck } = derived;
     const checks: ToolCheck[] = [
-      checkChain(strict),
+      chainCheck,
       nameCheck,
       validity.check,
-      checkTls13(handshake),
+      derived.tls13,
       checkLegacy(legacy),
-      checkKey(cert),
+      derived.key,
       redirectCheck,
-      ...infoChecks(cert, der, handshake),
+      ...derived.info,
     ];
 
     const total = scoreChecks(checks);
