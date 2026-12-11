@@ -111,9 +111,9 @@ export default function App() {
       case 'contato':
         return <ContatoView />;
       case 'parceiros':
-        return <ParceirosView onNavigate={setCurrentView} />;
+        return <ParceirosView navigateTo={navigateTo} />;
       case 'carreira':
-        return <CarreiraView onNavigate={setCurrentView} />;
+        return <CarreiraView navigateTo={navigateTo} />;
       case 'ferramentas':
         return <FerramentasView onNavigate={setCurrentView} />;
       case 'politica':
