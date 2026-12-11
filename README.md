@@ -76,6 +76,7 @@ Os mesmos três passos (`lint`, `test`, `build`) rodam no GitHub Actions (`.gith
 - **Armazenamento:** Redis via REST quando as variáveis acima existem. Sem elas, **memória do processo**, só em desenvolvimento e Preview: **não é global na Vercel** (cada instância serverless tem a sua memória e zera no cold start), então os limites valem por instância. Em **produção sem Redis a API responde 503** (falha fechada).
 - **Turnstile:** com `TURNSTILE_SECRET_KEY`, o token é obrigatório e validado no servidor. Sem a chave, fica desligado em Preview/desenvolvimento e **falha fechada (503) em produção**.
 - **Sem resultado inventado:** cada ferramenta só responde com um runner real registrado em `server-lib/tools/runners.ts`. Enquanto não houver runner, o endpoint responde `501`. O resultado do runner é conferido antes de sair, e um teste em CI barra `Math.random()` e nota/conceito fixos no código da API.
+- **Ferramenta `domain`** (`server-lib/tools/domain.ts`): só consultas DNS-over-HTTPS (Cloudflare `1.1.1.1`, com Google `8.8.8.8` de reserva) para A/AAAA, MX, SPF, DMARC, DKIM (seletores comuns), DNSSEC (DS + flag AD), CAA e MTA-STS. Nunca conecta ao domínio testado (`connectsToTarget: false`). Cada verificação tem no máximo 5 s e o pedido 12 s; consulta sem resposta vira "não verificado" e sai da nota. Nota = pontos ÷ pesos verificados × 100 (`server-lib/tools/scoring.ts`). Atenção: o domínio testado é enviado aos resolvedores DoH.
 
 ## Estrutura
 
