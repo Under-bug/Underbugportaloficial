@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import Header from './components/Header';
 import Footer from './components/Footer';
 import HomeView from './views/HomeView';
-import PlataformaView from './views/PlataformaView';
+import PlataformasView from './views/PlataformasView';
+import PlataformaDetalheView from './views/PlataformaDetalheView';
+import { findPlataforma } from './plataformas';
 import ServicosView from './views/ServicosView';
 import SobreView from './views/SobreView';
 import ConteudoView from './views/ConteudoView';
@@ -15,7 +17,7 @@ import FerramentasView from './views/FerramentasView';
 import NaoEncontradoView from './views/NaoEncontradoView';
 import ErroView from './views/ErroView';
 import EmDesenvolvimentoView from './views/EmDesenvolvimentoView';
-import { PlatformId, ServiceId } from './types';
+import { ServiceId } from './types';
 import SolucoesView from './views/SolucoesView';
 import PilarView from './views/PilarView';
 import { findPilar } from './solucoes';
@@ -25,7 +27,7 @@ import { motion, AnimatePresence } from 'motion/react';
 export default function App() {
   const { route, navigate: setCurrentView, navigateTo } = useRouter();
   const currentView = route.view;
-  const selectedPlatformId: PlatformId = route.platformId ?? 'secmaturity';
+  const plataforma = findPlataforma(route.platformId);
   const selectedServiceId: ServiceId = route.serviceId ?? 'pentest';
   const [scrollProgress, setScrollProgress] = useState(0);
 
@@ -88,12 +90,9 @@ export default function App() {
       case 'home':
         return <HomeView navigateTo={navigateTo} />;
       case 'plataforma':
-        return (
-          <PlataformaView
-            initialPlatformId={selectedPlatformId}
-            onNavigate={setCurrentView}
-          />
-        );
+        return plataforma
+          ? <PlataformaDetalheView plataforma={plataforma} navigateTo={navigateTo} />
+          : <PlataformasView navigateTo={navigateTo} />;
       case 'servicos':
         return (
           <ServicosView
