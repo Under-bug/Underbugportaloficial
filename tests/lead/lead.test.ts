@@ -3,10 +3,11 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { afterEach, describe, it } from 'node:test';
 import express from 'express';
+import { REPORT_NOTICE, type ReportNotice } from '../../src/config/report-notice.js';
 import { readReportConfig, type ReportConfig } from '../../server-lib/lead/config.js';
 import { validateCompany, validateEmail, validateName } from '../../server-lib/lead/fields.js';
 import { createHubSpotAdapter, type ContactInput, type HubSpotAdapter } from '../../server-lib/lead/hubspot.js';
-import { createLeadHandler } from '../../server-lib/lead/http.js';
+import { createLeadDeps, createLeadHandler } from '../../server-lib/lead/http.js';
 import { createRevokeToken, REVOKE_TOKEN_TTL_SECONDS, verifyRevokeToken } from '../../server-lib/lead/revoke-token.js';
 import { buildReport, shortEvidence } from '../../server-lib/lead/report.js';
 import { handleLeadRequest, LEAD_LIMITS, type LeadDeps } from '../../server-lib/lead/service.js';
@@ -137,12 +138,15 @@ describe('lead: desligado por padrão e fail-closed', () => {
     HUBSPOT_ACCESS_TOKEN: 'tok',
     HUBSPOT_REPORT_EMAIL_ID: '42',
     REPORT_SITE_URL: 'https://site.example',
-    REPORT_NOTICE_VERSION: 'v1',
     REPORT_TOKEN_SECRET: 'segredo-de-teste-com-mais-de-32-caracteres-0123',
   };
 
-  it('configuração completa habilita', () => {
-    const config = readReportConfig(base);
+  // Aviso SÓ de teste (o real é null até o jurídico aprovar); passado direto, sem tocar no arquivo de configuração.
+  const TEST_NOTICE: ReportNotice = { version: 'v1', checkboxLabel: 'rotulo de teste', summary: 'resumo de teste', layers: [{ title: 't', body: 'b' }] };
+
+  it('configuração completa habilita (versão vem do aviso, não do ambiente)', () => {
+    const config = readReportConfig(base, TEST_NOTICE);
+    assert.equal(config?.noticeVersion, 'v1');
     assert.ok(config);
     assert.equal(config.siteUrl, 'https://site.example');
     assert.equal(config.apiHost, 'api.hubapi.com');
@@ -161,7 +165,6 @@ describe('lead: desligado por padrão e fail-closed', () => {
     ['site http', { ...base, REPORT_SITE_URL: 'http://site.example' }],
     ['site com caminho', { ...base, REPORT_SITE_URL: 'https://site.example/x' }],
     ['site com credenciais', { ...base, REPORT_SITE_URL: 'https://u:p@site.example' }],
-    ['sem versão do aviso', { ...base, REPORT_NOTICE_VERSION: '' }],
     ['sem segredo dos links de revogação', { ...base, REPORT_TOKEN_SECRET: undefined }],
     ['segredo dos links curto demais', { ...base, REPORT_TOKEN_SECRET: 'curto' }],
     ['host da API fora da lista', { ...base, HUBSPOT_API_HOST: 'evil.example' }],
@@ -169,12 +172,53 @@ describe('lead: desligado por padrão e fail-closed', () => {
   ];
   for (const [name, env] of broken) {
     it(`incompleta/inválida desliga: ${name}`, () => {
-      assert.equal(readReportConfig(env as NodeJS.ProcessEnv), null);
+      assert.equal(readReportConfig(env as NodeJS.ProcessEnv, TEST_NOTICE), null);
     });
   }
 
   it('aceita o host da UE', () => {
-    assert.equal(readReportConfig({ ...base, HUBSPOT_API_HOST: 'api-eu1.hubapi.com' })?.apiHost, 'api-eu1.hubapi.com');
+    assert.equal(readReportConfig({ ...base, HUBSPOT_API_HOST: 'api-eu1.hubapi.com' }, TEST_NOTICE)?.apiHost, 'api-eu1.hubapi.com');
+  });
+
+  it('aviso ausente ou incompleto desliga o servidor mesmo com todas as variáveis', () => {
+    assert.equal(readReportConfig(base, null), null);
+    for (const broken of [
+      { ...TEST_NOTICE, version: '' },
+      { ...TEST_NOTICE, version: ' '.repeat(3) },
+      { ...TEST_NOTICE, version: 'v'.repeat(41) },
+      { ...TEST_NOTICE, checkboxLabel: '' },
+      { ...TEST_NOTICE, summary: '' },
+      { ...TEST_NOTICE, layers: [] },
+    ]) assert.equal(readReportConfig(base, broken), null, JSON.stringify(broken).slice(0, 60));
+  });
+
+  it('o aviso real do repositório continua null (nenhum texto legal inventado)', () => {
+    assert.equal(REPORT_NOTICE, null);
+  });
+
+  it('INTEGRADO: todas as variáveis do servidor + aviso real ausente → POST direto com consentimento fabricado = 503 e nenhuma chamada ao HubSpot', async () => {
+    const originalFetch = globalThis.fetch;
+    const outgoing: string[] = [];
+    const spy = async (input: unknown) => {
+      outgoing.push(String(input));
+      throw new Error('sem rede');
+    };
+    const store = new MemoryStore(() => T0);
+    await store.set(`cache:domain:${DOMAIN}`, JSON.stringify(RESULT), 600);
+    const deps = createLeadDeps(base as NodeJS.ProcessEnv, { fetchFn: spy as never, store, turnstileSecret: undefined, environment: 'development' });
+    assert.equal(deps.config, null);
+    assert.equal(deps.hubspot, null);
+    const server = await listen(createLeadHandler(() => deps));
+    globalThis.fetch = originalFetch;
+    const calls: string[] = [];
+    const forged = payload({ consent: { accepted: true, noticeVersion: 'v1' } });
+    for (const body of [forged, { action: 'revoke', email: EMAIL, token: 'x' }]) {
+      const response = await fetch(server.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      calls.push(String(response.status));
+      assert.equal(((await response.json()) as { error: { code: string } }).error.code, 'report_disabled');
+    }
+    assert.deepEqual(calls, ['503', '503']);
+    assert.equal(outgoing.length, 0, 'nenhuma chamada de saída (HubSpot) foi feita');
   });
 
   it('createLeadHandler sem variáveis de ambiente: 503 (padrão do código é desligado)', async () => {

@@ -6,7 +6,7 @@
  *
  * Para ligar: o jurídico fornece o texto aprovado (finalidade, dados enviados ao HubSpot e ao e-mail, retenção,
  * como revogar, operadores/transferências) e este objeto é preenchido num PR próprio, com uma nova `version`.
- * O servidor só aceita pedidos feitos com a versão igual à de REPORT_NOTICE_VERSION.
+ * O servidor lê ESTE mesmo arquivo: sem aviso completo aqui ele responde 503, e só aceita pedidos com a versão igual à `version` daqui.
  */
 
 export interface ReportNoticeLayer {
