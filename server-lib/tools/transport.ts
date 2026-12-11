@@ -64,6 +64,14 @@ export const nodeTransport: Transport = (request) =>
             }),
           );
 
+        // maxBytes 0 = só cabeçalhos: encerra já, sem esperar nem guardar nenhum pedaço do corpo.
+        if (request.maxBytes <= 0) {
+          truncated = true;
+          done();
+          res.destroy();
+          return;
+        }
+
         res.on('data', (chunk: Buffer) => {
           if (settled) return;
           const room = request.maxBytes - received;

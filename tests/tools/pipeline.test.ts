@@ -253,15 +253,15 @@ describe('contrato e erros gerais', () => {
     assert.equal('score' in response.body, false);
   });
 
-  it('o registro real só tem runners implementados: por enquanto, apenas domain', async () => {
+  it('o registro real só tem runners implementados: por enquanto, domain e headers', async () => {
     const { RUNNERS } = await import('../../server-lib/tools/runners.js');
-    assert.deepEqual(Object.keys(RUNNERS), ['domain']);
+    assert.deepEqual(Object.keys(RUNNERS), ['domain', 'headers']);
   });
 
-  it('cert e headers ainda não têm runner: 501 pelo registro real', async () => {
+  it('cert ainda não tem runner: 501 pelo registro real', async () => {
     const { RUNNERS } = await import('../../server-lib/tools/runners.js');
     const { deps } = makeDeps(clock(), { runners: RUNNERS });
-    for (const tool of ['cert', 'headers']) {
+    for (const tool of ['cert']) {
       const response = await post(deps, { target: 'exemplo.com.br' }, { tool });
       assert.equal(response.status, 501);
     }
