@@ -45,14 +45,13 @@ describe('sem resultados inventados', () => {
   });
 
   /**
-   * Front-end: Math.random só é permitido em efeitos visuais. FerramentasView.tsx é a tela LEGADA com simulações
-   * (notas e portas "sorteadas") e será reescrita na F2; sai desta lista junto com a reescrita. O teste também
-   * falha se um arquivo da lista deixar de usar Math.random, para a lista só encolher.
+   * Front-end: Math.random só é permitido em efeitos visuais (fundos decorativos). A tela de ferramentas
+   * (FerramentasView.tsx) foi reescrita para usar só a API real e saiu da lista. O teste também falha se um
+   * arquivo da lista deixar de usar Math.random, para a lista só encolher.
    */
   const FRONTEND_ALLOWLIST = new Set([
     'src/components/TechMotionBackground.tsx', // decorativo
     'src/components/InteractiveTopology.tsx', // decorativo
-    'src/views/FerramentasView.tsx', // LEGADO: simulações a remover na F2
   ]);
 
   it('front-end (src/) não adiciona Math.random fora da lista conhecida', () => {
