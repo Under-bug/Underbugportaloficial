@@ -27,6 +27,9 @@ Como o `.env.example` traz valores de exemplo (`MY_GEMINI_API_KEY`), troque `GEM
 | --- | --- | --- |
 | `GEMINI_API_KEY` | Não | Chave da API Gemini, lida só no servidor (`server.ts` e `api/chat.ts`). Sem ela, o chat usa respostas locais. |
 | `DISABLE_HMR` | Não | Com valor `true`, desativa o hot reload e o file watching do Vite. |
+| `UPSTASH_REDIS_REST_URL` e `UPSTASH_REDIS_REST_TOKEN` | Produção das ferramentas | Redis via REST (limites e cache da API das ferramentas). Aceita também `KV_REST_API_URL` e `KV_REST_API_TOKEN` (KV da Vercel). Só `https://`. |
+| `TURNSTILE_SECRET_KEY` | Produção das ferramentas | Segredo do Cloudflare Turnstile, usado só no servidor. |
+| `RATE_LIMIT_SALT` | Não | Sal do hash do IP nos contadores do limitador. Qualquer texto aleatório longo. |
 
 `APP_URL`, presente no `.env.example` herdado do AI Studio, não é usada pelo código.
 
@@ -58,14 +61,29 @@ $env:NODE_ENV = "production"; npm start
 
 ```powershell
 npm run lint    # tsc --noEmit (checagem de tipos)
+npm test        # testes da API das ferramentas (node:test via tsx), sem rede externa
 ```
 
-Não há suíte de testes automatizados neste momento.
+Os mesmos três passos (`lint`, `test`, `build`) rodam no GitHub Actions (`.github/workflows/ci.yml`) em cada pull request.
+
+## API das ferramentas gratuitas (F2)
+
+`POST /api/tools/domain`, `/api/tools/cert` e `/api/tools/headers` seguem o contrato da especificação funcional (corpo `{ "target": "suaempresa.com.br", "turnstileToken": "..." }`). O código comum fica em `server-lib/tools/`; `api/tools/*.ts` (Vercel) e `server.ts` (Express) usam o mesmo núcleo.
+
+- **Alvo:** aceita domínio com ou sem `https://`/caminho/porta, converte IDN, exige sufixo público (`tldts`) e recusa IP, `localhost`, `.local`, `.internal`, nomes sem ponto, credenciais na URL e mais de 253 caracteres.
+- **Anti-SSRF:** o servidor resolve A/AAAA e só segue se **todos** os IPs forem públicos; conecta ao IP já validado (nome no SNI e no `Host`, sem segunda consulta de DNS); só portas 80/443; no máximo 5 redirects, cada um revalidado; lê no máximo 64 KB; User-Agent `UnderBugSecurityCheck/1.0`.
+- **Limites:** 10/min e 100/dia por IP, 30/h por domínio registrável, cache de 10 min por domínio e ferramenta. O IP é guardado só como hash.
+- **Armazenamento:** Redis via REST quando as variáveis acima existem. Sem elas, **memória do processo**, só em desenvolvimento e Preview: **não é global na Vercel** (cada instância serverless tem a sua memória e zera no cold start), então os limites valem por instância. Em **produção sem Redis a API responde 503** (falha fechada).
+- **Turnstile:** com `TURNSTILE_SECRET_KEY`, o token é obrigatório e validado no servidor. Sem a chave, fica desligado em Preview/desenvolvimento e **falha fechada (503) em produção**.
+- **Sem resultado inventado:** cada ferramenta só responde com um runner real registrado em `server-lib/tools/runners.ts`. Enquanto não houver runner, o endpoint responde `501`. O resultado do runner é conferido antes de sair, e um teste em CI barra `Math.random()` e nota/conceito fixos no código da API.
 
 ## Estrutura
 
 - `src/`: aplicação React.
 - `api/chat.ts`: função serverless do chat (Vercel).
+- `api/tools/`: funções serverless das ferramentas gratuitas (Vercel).
+- `server-lib/tools/`: núcleo compartilhado das ferramentas (validação, anti-SSRF, limites, cache, Turnstile).
+- `tests/`: testes automatizados.
 - `server.ts`: servidor Express usado em `npm run dev` e `npm start`.
 - `public/` e `assets/`: arquivos estáticos.
 - `vercel.json`: cabeçalhos de segurança (incluindo CSP), rewrites e `cleanUrls`.
