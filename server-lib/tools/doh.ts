@@ -133,17 +133,21 @@ export function createDohClient(options: DohOptions): DohQuery {
       if (remaining <= 0) break;
       const isLast = index === providers.length - 1;
       const budget = isLast ? remaining : Math.min(remaining, Math.round(checkTimeoutMs * primaryShare));
+      // Sinal da tentativa = cancelamento externo OU tempo da fatia. Usamos setTimeout (e não AbortSignal.timeout)
+      // porque o temporizador do AbortSignal.timeout não mantém o processo vivo: com um provedor pendurado, o
+      // Node poderia encerrar o event loop antes do tempo limite disparar.
+      const attemptController = new AbortController();
+      const timer = setTimeout(() => attemptController.abort(), budget);
+      const onOuterAbort = () => attemptController.abort();
+      signal.addEventListener('abort', onOuterAbort, { once: true });
       try {
-        return await attempt(
-          provider,
-          name,
-          type,
-          AbortSignal.any([signal, AbortSignal.timeout(budget)]),
-          queryOptions.dnssec === true,
-        );
+        return await attempt(provider, name, type, attemptController.signal, queryOptions.dnssec === true);
       } catch {
         if (signal.aborted) throw new DohError('aborted');
         // próximo provedor
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onOuterAbort);
       }
     }
     throw new DohError('unavailable');
