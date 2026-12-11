@@ -14,14 +14,14 @@ export default function HubSpotContactForm() {
           </div>
           <div>
             <h4 className="font-display font-semibold text-white text-base">Agendar Consultoria Técnica</h4>
-            <p className="text-xs text-gray-400">Canal oficial de atendimento</p>
+            <p className="text-xs text-gray-400">Formulário de contato</p>
           </div>
         </div>
         
         <a 
           href="https://2gjeai.share-eu1.hsforms.com/2nSaRnRN7T8yJA5VbDLAPuQ" 
           target="_blank" 
-          rel="no-referrer"
+          rel="noopener noreferrer"
           className="inline-flex items-center space-x-1 text-xs font-mono font-bold text-brand-green hover:underline shrink-0 bg-brand-green/10 border border-brand-green/20 px-3 py-1.5 rounded-lg hover:bg-brand-green hover:text-brand-bg transition-all"
         >
           <span>Abrir em Tela Cheia</span>
@@ -32,7 +32,7 @@ export default function HubSpotContactForm() {
       {/* Mobile-friendly assistive callout */}
       <div className="bg-brand-bg p-4 border-b border-brand-border text-center sm:text-left flex flex-col sm:flex-row items-center justify-between gap-3">
         <p className="text-xs text-gray-300 font-sans">
-          Está no celular? Abra o formulário oficial para uma digitação mais fácil e fluida.
+          Está no celular? Abra o formulário em tela cheia para uma digitação mais fácil e fluida.
         </p>
         <a 
           href="https://2gjeai.share-eu1.hsforms.com/2nSaRnRN7T8yJA5VbDLAPuQ" 
@@ -61,15 +61,6 @@ export default function HubSpotContactForm() {
           onLoad={() => setIsLoading(false)}
           referrerPolicy="no-referrer"
         />
-      </div>
-
-      {/* Footer Badge */}
-      <div className="bg-brand-bg-sec p-3.5 border-t border-brand-border text-center text-xs text-gray-400 font-mono flex items-center justify-center space-x-1.5 shrink-0 select-none">
-        <span className="relative flex h-2 w-2">
-          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-brand-green opacity-75"></span>
-          <span className="relative inline-flex rounded-full h-2 w-2 bg-brand-green"></span>
-        </span>
-        <span>Canal Direto Autenticado HubSpot CRM Segurado</span>
       </div>
     </div>
   );
