@@ -16,7 +16,7 @@ import NaoEncontradoView from './views/NaoEncontradoView';
 import ErroView from './views/ErroView';
 import EmDesenvolvimentoView from './views/EmDesenvolvimentoView';
 import { PlatformId, ServiceId } from './types';
-import { useRouter, platformPath, servicePath, isProductionHost, SHELL_VIEWS } from './router';
+import { useRouter, isProductionHost, SHELL_VIEWS } from './router';
 import { motion, AnimatePresence } from 'motion/react';
 
 export default function App() {
@@ -62,10 +62,6 @@ export default function App() {
     document.documentElement.classList.remove('light');
   }, []);
 
-  const handleNavigateToPlatform = (id: PlatformId) => navigateTo(platformPath(id));
-
-  const handleNavigateToService = (id: ServiceId) => navigateTo(servicePath(id));
-
   const renderActiveView = () => {
     // Shells de desenvolvimento nunca aparecem no site de produção.
     if (SHELL_VIEWS.includes(currentView)) {
@@ -81,13 +77,7 @@ export default function App() {
     }
     switch (currentView) {
       case 'home':
-        return (
-          <HomeView
-            onNavigate={setCurrentView}
-            onSelectPlatform={handleNavigateToPlatform}
-            onSelectService={handleNavigateToService}
-          />
-        );
+        return <HomeView navigateTo={navigateTo} />;
       case 'plataforma':
         return (
           <PlataformaView
