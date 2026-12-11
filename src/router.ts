@@ -54,7 +54,10 @@ const VIEW_PATHS: Record<ViewName, string> = {
 };
 
 /** Telas da V2 que ainda são shell de desenvolvimento. */
-export const SHELL_VIEWS: ViewName[] = ['solucoes', 'pilar', 'pacotes', 'pequenos-negocios', 'artigo'];
+export const SHELL_VIEWS: ViewName[] = ['pacotes', 'pequenos-negocios', 'artigo'];
+
+/** Pilares ainda sem conteúdo publicado: continuam como shell de Preview. */
+export const SHELL_PILARES: string[] = ['ia'];
 
 const NOT_FOUND: Route = { view: 'nao-encontrado', path: '/404' };
 
