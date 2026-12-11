@@ -105,7 +105,7 @@ export default function App() {
       case 'conteudo':
         return <ConteudoView onNavigate={setCurrentView} />;
       case 'contato':
-        return <ContatoView onNavigate={setCurrentView} />;
+        return <ContatoView />;
       case 'parceiros':
         return <ParceirosView onNavigate={setCurrentView} />;
       case 'carreira':
