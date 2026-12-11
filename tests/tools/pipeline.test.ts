@@ -439,6 +439,8 @@ describe('armazenamento indisponível', () => {
       },
       get: async () => null,
       set: async () => {},
+      setIfAbsent: async () => false,
+      del: async () => {},
     };
     const { deps, counters } = makeDeps(clock(), { store: broken });
     const response = await post(deps, { target: 'exemplo.com.br' });
@@ -456,6 +458,8 @@ describe('armazenamento indisponível', () => {
       set: async () => {
         throw new Error('redis fora');
       },
+      setIfAbsent: async () => false,
+      del: async () => {},
     };
     const { deps } = makeDeps(clock(), { store: flaky });
     assert.equal((await post(deps, { target: 'exemplo.com.br' })).status, 200);

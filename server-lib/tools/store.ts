@@ -18,6 +18,10 @@ export interface Store {
   incr(key: string, ttlSeconds: number): Promise<CounterResult>;
   get(key: string): Promise<string | null>;
   set(key: string, value: string, ttlSeconds: number): Promise<void>;
+  /** Grava só se a chave não existir (atômico: SET NX EX). true = esta chamada reservou a chave. */
+  setIfAbsent(key: string, value: string, ttlSeconds: number): Promise<boolean>;
+  /** Remove a chave (liberar uma reserva). */
+  del(key: string): Promise<void>;
 }
 
 interface MemoryEntry {
@@ -75,6 +79,18 @@ export class MemoryStore implements Store {
   async set(key: string, value: string, ttlSeconds: number): Promise<void> {
     this.entries.set(key, { value, count: 0, expiresAt: this.now() + ttlSeconds * 1000 });
     this.evict();
+  }
+
+  async setIfAbsent(key: string, value: string, ttlSeconds: number): Promise<boolean> {
+    // Sem await entre a checagem e a gravação: atômico no processo.
+    if (this.live(key)) return false;
+    this.entries.set(key, { value, count: 0, expiresAt: this.now() + ttlSeconds * 1000 });
+    this.evict();
+    return true;
+  }
+
+  async del(key: string): Promise<void> {
+    this.entries.delete(key);
   }
 }
 
@@ -135,6 +151,15 @@ export class RedisRestStore implements Store {
 
   async set(key: string, value: string, ttlSeconds: number): Promise<void> {
     await this.pipeline([['SET', key, value, 'EX', ttlSeconds]]);
+  }
+
+  async setIfAbsent(key: string, value: string, ttlSeconds: number): Promise<boolean> {
+    const [reply] = await this.pipeline([['SET', key, value, 'EX', ttlSeconds, 'NX']]);
+    return reply.result === 'OK'; // null = a chave já existia
+  }
+
+  async del(key: string): Promise<void> {
+    await this.pipeline([['DEL', key]]);
   }
 }
 

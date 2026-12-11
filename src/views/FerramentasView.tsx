@@ -1,6 +1,10 @@
-import { FormEvent, RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, ReactNode, RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import NavLink from '../components/NavLink';
+import ReportRequestForm from '../components/ReportRequestForm';
+import ReportRevokePanel from '../components/ReportRevokePanel';
 import TurnstileWidget, { TurnstileHandle } from '../components/TurnstileWidget';
+import { REPORT_NOTICE } from '../config/report-notice';
+import { isReportUiEnabled, parsePrefill, parseRevokeToken } from '../lib/reportClient';
 import {
   STATUS_INFO,
   TOOL_META,
@@ -41,6 +45,9 @@ const CAPTCHA_ERROR: ToolClientError = {
 /** Site key pública do Turnstile (variável VITE_TURNSTILE_SITE_KEY). Sem ela, o widget não é carregado. */
 const TURNSTILE_SITE_KEY = normalizeSiteKey(import.meta.env.VITE_TURNSTILE_SITE_KEY);
 
+/** Relatório por e-mail: só aparece com a flag de build "true" E com aviso aprovado em src/config/report-notice.ts. */
+const ENABLED_NOTICE = isReportUiEnabled(import.meta.env.VITE_REPORT_EMAIL_ENABLED, REPORT_NOTICE) ? REPORT_NOTICE : null;
+
 const focusRing =
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-green';
 
@@ -59,8 +66,21 @@ function useNow(active: boolean, until?: number): number {
 }
 
 export default function FerramentasView({ navigateTo }: FerramentasViewProps) {
-  const [activeTool, setActiveTool] = useState<ToolId>('domain');
-  const [targets, setTargets] = useState<Record<ToolId, string>>({ domain: '', headers: '', cert: '' });
+  // Link "refazer" do e-mail: só pré-preenche (não executa o teste).
+  const [revokeToken] = useState(() => {
+    if (typeof window === 'undefined' || !ENABLED_NOTICE) return null;
+    const found = parseRevokeToken(window.location.hash);
+    // Tira o token da barra de endereço/histórico assim que lido (fica só na memória desta página).
+    if (found) window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`);
+    return found;
+  });
+  const [prefill] = useState(() => (typeof window === 'undefined' ? null : parsePrefill(window.location.search)));
+  const [activeTool, setActiveTool] = useState<ToolId>(prefill?.tool ?? 'domain');
+  const [targets, setTargets] = useState<Record<ToolId, string>>({
+    domain: prefill?.tool === 'domain' ? prefill.target : '',
+    headers: prefill?.tool === 'headers' ? prefill.target : '',
+    cert: prefill?.tool === 'cert' ? prefill.target : '',
+  });
   const [phases, setPhases] = useState<Record<ToolId, Phase>>({
     domain: { kind: 'idle' },
     headers: { kind: 'idle' },
@@ -176,6 +196,8 @@ export default function FerramentasView({ navigateTo }: FerramentasViewProps) {
         </p>
       </section>
 
+      {revokeToken && <ReportRevokePanel token={revokeToken} turnstileRef={turnstileRef} hasTurnstile={!!TURNSTILE_SITE_KEY} />}
+
       <section className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6" aria-label="Teste agora">
         <div role="group" aria-label="Escolha a ferramenta" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           {TOOL_ORDER.map((id) => {
@@ -280,6 +302,20 @@ export default function FerramentasView({ navigateTo }: FerramentasViewProps) {
             navigateTo={navigateTo}
             onRetry={() => void submit()}
             disabled={loading}
+            report={
+              ENABLED_NOTICE ? (
+                <div key={`${phase.result.tool}|${phase.result.target}|${phase.result.checkedAt}`}>
+                  <ReportRequestForm
+                    tool={phase.result.tool}
+                    target={phase.result.target}
+                    notice={ENABLED_NOTICE}
+                    turnstileRef={turnstileRef}
+                    hasTurnstile={!!TURNSTILE_SITE_KEY}
+                    navigateTo={navigateTo}
+                  />
+                </div>
+              ) : null
+            }
           />
         )}
       </section>
@@ -383,9 +419,11 @@ interface ResultPanelProps {
   navigateTo: (path: string) => void;
   onRetry: () => void;
   disabled: boolean;
+  /** Pedido de relatório por e-mail (null = recurso desligado). Só é montado com o resultado concluído. */
+  report: ReactNode;
 }
 
-function ResultPanel({ result, headingRef, navigateTo, onRetry, disabled }: ResultPanelProps) {
+function ResultPanel({ result, headingRef, navigateTo, onRetry, disabled, report }: ResultPanelProps) {
   // Mesma ordem em que a API devolveu os checks (a ordem das etapas do servidor).
   const checks = result.checks;
   const labelById = useMemo(() => new Map(result.checks.map((check) => [check.id, check.label])), [result.checks]);
@@ -482,6 +520,8 @@ function ResultPanel({ result, headingRef, navigateTo, onRetry, disabled }: Resu
           Testar de novo
         </button>
       </div>
+
+      {report}
     </article>
   );
 }

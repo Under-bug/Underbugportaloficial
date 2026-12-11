@@ -27,6 +27,19 @@ describe('MemoryStore', () => {
     assert.equal(await store.get('c'), null);
   });
 
+  it('setIfAbsent reserva uma vez só (também em chamadas simultâneas), respeita TTL e del libera', async () => {
+    let now = 0;
+    const store = new MemoryStore(() => now);
+    const results = await Promise.all(Array.from({ length: 20 }, () => store.setIfAbsent('lock', 'x', 60)));
+    assert.equal(results.filter(Boolean).length, 1);
+    assert.equal(await store.setIfAbsent('lock', 'y', 60), false);
+    assert.equal(await store.get('lock'), 'x', 'quem perdeu a disputa não sobrescreve');
+    await store.del('lock');
+    assert.equal(await store.setIfAbsent('lock', 'z', 60), true);
+    now += 61_000;
+    assert.equal(await store.setIfAbsent('lock', 'w', 60), true, 'expirada, pode reservar de novo');
+  });
+
   it('não cresce sem limite', async () => {
     const store = new MemoryStore(() => 0, 100);
     for (let i = 0; i < 500; i += 1) await store.set(`k${i}`, 'v', 600);
@@ -79,6 +92,18 @@ describe('RedisRestStore (REST, sem rede nos testes)', () => {
     await store.set('c', 'v', 600);
     assert.deepEqual(calls[1].commands, [['SET', 'c', 'v', 'EX', 600]]);
     assert.equal(await store.get('vazio'), null);
+  });
+
+  it('setIfAbsent usa SET NX EX: OK = reservou, nulo = já existia; del usa DEL', async () => {
+    const { calls, fetchFn } = fakeRedis([[{ result: 'OK' }], [{ result: null }], [{ result: 1 }]]);
+    const store = new RedisRestStore('https://redis.exemplo.test', 't', fetchFn);
+    assert.equal(await store.setIfAbsent('rv', 'v', 120), true);
+    assert.equal(await store.setIfAbsent('rv', 'v', 120), false);
+    await store.del('rv');
+    assert.deepEqual(calls[0].commands, [['SET', 'rv', 'v', 'EX', 120, 'NX']]);
+    assert.deepEqual(calls[2].commands, [['DEL', 'rv']]);
+    const down = new RedisRestStore('https://r.test', 't', async () => new Response('x', { status: 500 }));
+    await assert.rejects(down.setIfAbsent('rv', 'v', 120));
   });
 
   it('erro HTTP ou de comando lança (o limitador falha fechada)', async () => {
