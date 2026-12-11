@@ -16,7 +16,10 @@ import NaoEncontradoView from './views/NaoEncontradoView';
 import ErroView from './views/ErroView';
 import EmDesenvolvimentoView from './views/EmDesenvolvimentoView';
 import { PlatformId, ServiceId } from './types';
-import { useRouter, isProductionHost, SHELL_VIEWS } from './router';
+import SolucoesView from './views/SolucoesView';
+import PilarView from './views/PilarView';
+import { findPilar } from './solucoes';
+import { useRouter, isProductionHost, SHELL_VIEWS, SHELL_PILARES } from './router';
 import { motion, AnimatePresence } from 'motion/react';
 
 export default function App() {
@@ -64,7 +67,9 @@ export default function App() {
 
   const renderActiveView = () => {
     // Shells de desenvolvimento nunca aparecem no site de produção.
-    if (SHELL_VIEWS.includes(currentView)) {
+    const pilar = currentView === 'pilar' ? findPilar(route.param) : undefined;
+    const isShellPilar = currentView === 'pilar' && (!pilar || SHELL_PILARES.includes(pilar.slug));
+    if (SHELL_VIEWS.includes(currentView) || isShellPilar) {
       return isProductionHost(window.location.hostname)
         ? <NaoEncontradoView onNavigate={setCurrentView} />
         : <EmDesenvolvimentoView path={route.path} onNavigate={setCurrentView} />;
@@ -76,6 +81,10 @@ export default function App() {
         : <ErroView codigo={route.errorCode} onNavigate={setCurrentView} />;
     }
     switch (currentView) {
+      case 'solucoes':
+        return <SolucoesView navigateTo={navigateTo} />;
+      case 'pilar':
+        return pilar ? <PilarView pilar={pilar} navigateTo={navigateTo} /> : <NaoEncontradoView onNavigate={setCurrentView} />;
       case 'home':
         return <HomeView navigateTo={navigateTo} />;
       case 'plataforma':
