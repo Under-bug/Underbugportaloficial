@@ -117,9 +117,9 @@ export default function App() {
       case 'ferramentas':
         return <FerramentasView onNavigate={setCurrentView} />;
       case 'politica':
-        return <PoliticaView onNavigate={setCurrentView} />;
+        return <PoliticaView navigateTo={navigateTo} />;
       case 'termos':
-        return <TermosView onNavigate={setCurrentView} />;
+        return <TermosView navigateTo={navigateTo} />;
       default:
         return <NaoEncontradoView onNavigate={setCurrentView} />;
     }
