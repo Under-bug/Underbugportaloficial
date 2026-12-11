@@ -332,20 +332,28 @@ function checkTls13(handshake: TlsProbeResult | null): ToolCheck {
 
 export type LegacyOutcome = 'accepted' | 'refused' | 'untestable';
 
-/** Erros que provam que o SERVIDOR recusou a versão (alerta do servidor ou conexão encerrada no handshake). */
-const REFUSED_CODES = new Set([
-  'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION',
-  'ERR_SSL_UNSUPPORTED_PROTOCOL',
-  'ERR_SSL_TLSV1_ALERT_INSUFFICIENT_SECURITY',
-  'ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE',
-  'ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR',
-  'ECONNRESET',
-]);
+/**
+ * ÚNICA prova aceita de que o SERVIDOR recusou a versão: o alerta TLS "protocol_version" (número 70) RECEBIDO do peer.
+ * O OpenSSL o relata como `ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION` ("tlsv1 alert protocol version ... SSL alert number 70");
+ * os erros gerados localmente (`ERR_SSL_UNSUPPORTED_PROTOCOL`, `ERR_SSL_NO_PROTOCOLS_AVAILABLE`) têm outros códigos.
+ * Falha de handshake, cifra incompatível, reset de conexão, WAF e erro de rede são ambíguos e NÃO provam recusa.
+ */
+const PEER_VERSION_ALERT_CODE = 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION';
+const PEER_VERSION_ALERT_MESSAGE = /alert protocol version|alert number 70/i;
 
-/** Classifica o resultado de uma tentativa com TLS antigo. Qualquer dúvida vira "não testável" (nunca "recusada"). */
+function isPeerVersionAlert(error: TlsProbeError): boolean {
+  return error.code === PEER_VERSION_ALERT_CODE && PEER_VERSION_ALERT_MESSAGE.test(error.message);
+}
+
+/**
+ * Classifica o resultado de uma tentativa com TLS antigo.
+ *  - accepted: o handshake terminou NEGOCIANDO exatamente a versão testada;
+ *  - refused: só com o alerta de versão vindo do servidor (ver acima);
+ *  - untestable: todo o resto. Qualquer dúvida é "não testável", nunca "recusada".
+ */
 export function classifyLegacyProbe(version: TlsVersionName, outcome: { result: TlsProbeResult } | { error: TlsProbeError }): LegacyOutcome {
   if ('result' in outcome) return outcome.result.protocol === version ? 'accepted' : 'untestable';
-  return REFUSED_CODES.has(outcome.error.code) ? 'refused' : 'untestable';
+  return isPeerVersionAlert(outcome.error) ? 'refused' : 'untestable';
 }
 
 const LEGACY_VERSIONS = ['TLSv1', 'TLSv1.1'] as const;

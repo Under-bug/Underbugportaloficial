@@ -52,6 +52,13 @@ function leaf(options: LeafOptions = {}): IssuedCertificate {
 type Outcome = TlsProbeResult | TlsProbeError | 'hang';
 type LegacySpec = LegacyOutcome | TlsProbeError;
 
+/** Erro idêntico ao que o OpenSSL entrega quando o SERVIDOR responde com o alerta de versão do protocolo. */
+const peerVersionAlert = () =>
+  new TlsProbeError(
+    'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION',
+    '00000000:error:0A00042E:SSL routines:ssl3_read_bytes:tlsv1 alert protocol version:ssl\\record\\rec_layer_s3.c:918:SSL alert number 70',
+  );
+
 const handshake = (cert: IssuedCertificate | null, overrides: Partial<TlsProbeResult> = {}): TlsProbeResult => ({
   protocol: 'TLSv1.3',
   cipher: 'TLS_AES_256_GCM_SHA384',
@@ -86,7 +93,7 @@ function fakeProbe(spec: FakeSpec) {
     if (request.legacyCiphers) {
       const wanted = spec.legacy?.[request.minVersion as 'TLSv1' | 'TLSv1.1'] ?? 'refused';
       if (wanted === 'accepted') return Promise.resolve(handshake(null, { protocol: request.minVersion ?? null, authorized: false }));
-      if (wanted === 'refused') return Promise.reject(new TlsProbeError('ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION'));
+      if (wanted === 'refused') return Promise.reject(peerVersionAlert());
       if (wanted === 'untestable') return Promise.reject(new TlsProbeError('ERR_SSL_NO_PROTOCOLS_AVAILABLE'));
       return Promise.reject(wanted);
     }
@@ -429,11 +436,16 @@ describe('cert: versões antigas (TLS 1.0 e 1.1)', () => {
   describe('classificação do resultado de cada tentativa', () => {
     const err = (code: string) => ({ error: new TlsProbeError(code) });
     const table: Array<[string, Parameters<typeof classifyLegacyProbe>[1], LegacyOutcome]> = [
-      ['alerta de versão do servidor', err('ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION'), 'refused'],
-      ['protocolo não suportado pelo servidor', err('ERR_SSL_UNSUPPORTED_PROTOCOL'), 'refused'],
-      ['segurança insuficiente', err('ERR_SSL_TLSV1_ALERT_INSUFFICIENT_SECURITY'), 'refused'],
-      ['falha de handshake do servidor', err('ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE'), 'refused'],
-      ['conexão derrubada no handshake', err('ECONNRESET'), 'refused'],
+      ['alerta de versão RECEBIDO do servidor (código e mensagem do alerta)', { error: peerVersionAlert() }, 'refused'],
+      ['mesmo código sem a mensagem de alerta (origem não comprovada)', err('ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION'), 'untestable'],
+      ['mensagem de alerta com outro código', { error: new TlsProbeError('ERR_UNKNOWN', 'tlsv1 alert protocol version') }, 'untestable'],
+      ['ERR_SSL_UNSUPPORTED_PROTOCOL (o OpenSSL LOCAL também gera)', err('ERR_SSL_UNSUPPORTED_PROTOCOL'), 'untestable'],
+      ['segurança insuficiente (alerta que não é de versão)', err('ERR_SSL_TLSV1_ALERT_INSUFFICIENT_SECURITY'), 'untestable'],
+      ['falha de handshake / cifra incompatível', err('ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE'), 'untestable'],
+      ['sem cifra compartilhada (local)', err('ERR_SSL_NO_CIPHERS_AVAILABLE'), 'untestable'],
+      ['erro interno do servidor', err('ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR'), 'untestable'],
+      ['conexão derrubada no handshake (pode ser WAF ou rede)', err('ECONNRESET'), 'untestable'],
+      ['EPIPE', err('EPIPE'), 'untestable'],
       ['OpenSSL local sem protocolos', err('ERR_SSL_NO_PROTOCOLS_AVAILABLE'), 'untestable'],
       ['tempo esgotado', err('ETIMEDOUT'), 'untestable'],
       ['conexão recusada', err('ECONNREFUSED'), 'untestable'],
@@ -737,11 +749,39 @@ describe('cert: conexão só aos IPs validados (pinning)', () => {
     assert.equal(attempts, 1);
   });
 
-  it('o reset nas sondas de versão antiga NÃO é repetido: significa recusado', async () => {
+  it('reset nas sondas de versão antiga NÃO é repetido e NÃO prova recusa: não verificado', async () => {
     const base = fakeProbe({ legacy: { TLSv1: new TlsProbeError('ECONNRESET'), 'TLSv1.1': new TlsProbeError('ECONNRESET') } });
     const { byId } = await run({ probe: base.probe });
-    assert.equal(byId('legacy').status, 'ok');
+    assert.equal(byId('legacy').status, 'not_verified');
     assert.equal(base.calls.filter((call) => call.legacyCiphers).length, 2);
+  });
+
+  const ambiguous: Array<[string, TlsProbeError]> = [
+    ['ERR_SSL_UNSUPPORTED_PROTOCOL gerado pelo OpenSSL local', new TlsProbeError('ERR_SSL_UNSUPPORTED_PROTOCOL', 'unsupported protocol')],
+    ['OpenSSL local sem protocolos', new TlsProbeError('ERR_SSL_NO_PROTOCOLS_AVAILABLE', 'no protocols available')],
+    ['falha de handshake (cifra incompatível)', new TlsProbeError('ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE', 'sslv3 alert handshake failure')],
+    ['segurança insuficiente', new TlsProbeError('ERR_SSL_TLSV1_ALERT_INSUFFICIENT_SECURITY', 'insufficient security')],
+    ['erro interno do servidor', new TlsProbeError('ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR', 'internal error')],
+    ['falha genérica', new TlsProbeError('ERR_UNKNOWN', 'erro qualquer')],
+    ['reset de conexão', new TlsProbeError('ECONNRESET', 'read ECONNRESET')],
+    ['tempo esgotado', new TlsProbeError('ETIMEDOUT', 'timeout')],
+  ];
+  for (const [name, error] of ambiguous) {
+    it(`TLS antigo: ${name} nas duas versões → NUNCA ok: não verificado e fora da nota`, async () => {
+      const { byId, output } = await run({ spec: { legacy: { TLSv1: error, 'TLSv1.1': error } } });
+      assert.equal(byId('legacy').status, 'not_verified');
+      assert.ok(byId('legacy').evidence.includes('não testado'));
+      assert.deepEqual(output.notVerified, ['legacy']);
+    });
+    it(`TLS antigo: ${name} em UMA versão e alerta real na outra → não verificado`, async () => {
+      assert.equal((await run({ spec: { legacy: { TLSv1: error, 'TLSv1.1': 'refused' } } })).byId('legacy').status, 'not_verified');
+      assert.equal((await run({ spec: { legacy: { TLSv1: 'refused', 'TLSv1.1': error } } })).byId('legacy').status, 'not_verified');
+    });
+  }
+
+  it('erro ambíguo em uma versão não esconde a outra aceita: continua falha', async () => {
+    const { byId } = await run({ spec: { legacy: { TLSv1: new TlsProbeError('ECONNRESET'), 'TLSv1.1': 'accepted' } } });
+    assert.equal(byId('legacy').status, 'fail');
   });
 
   const failures: Array<[string, string, string]> = [
@@ -1176,6 +1216,67 @@ describe('tls: sonda real isolada', { timeout: 30_000 }, () => {
       probe({ hostname: D, ip: '127.0.0.1', family: 4, verify: true, timeoutMs: 3000, signal: new AbortController().signal }),
       (error: unknown) => error instanceof TlsProbeError && error.code === 'DEPTH_ZERO_SELF_SIGNED_CERT',
     );
+  });
+
+  const legacyProbe = (server: LocalServer, extra: { legacyCiphers: boolean }) =>
+    createTlsProbe({ port: server.port })({
+      hostname: D,
+      ip: '127.0.0.1',
+      family: 4,
+      verify: false,
+      minVersion: 'TLSv1',
+      maxVersion: 'TLSv1',
+      ...extra,
+      timeoutMs: 3000,
+      signal: new AbortController().signal,
+    });
+
+  it('servidor só com TLS 1.2: a recusa de TLS 1.0 chega como ALERTA DO PEER (código e mensagem) e vira "refused"', async () => {
+    const server = await startTlsServer(realLeaf(), { maxVersion: 'TLSv1.2' });
+    const error = await legacyProbe(server, { legacyCiphers: true }).then(
+      () => assert.fail('deveria ter sido recusado'),
+      (caught: unknown) => caught,
+    );
+    assert.ok(error instanceof TlsProbeError);
+    assert.equal(error.code, 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION');
+    assert.match(error.message, /alert protocol version/i);
+    assert.equal(classifyLegacyProbe('TLSv1', { error }), 'refused');
+  });
+
+  it('OpenSSL LOCAL sem suporte a TLS 1.0 (cifras padrão): erro local, NÃO é recusa do servidor → "untestable"', async () => {
+    const server = await startTlsServer(realLeaf(), { minVersion: 'TLSv1', maxVersion: 'TLSv1.3', ciphers: 'ALL:@SECLEVEL=0' });
+    const error = await legacyProbe(server, { legacyCiphers: false }).then(
+      () => assert.fail('o OpenSSL local não deveria conseguir oferecer TLS 1.0 com as cifras padrão'),
+      (caught: unknown) => caught,
+    );
+    assert.ok(error instanceof TlsProbeError);
+    assert.equal(error.code, 'ERR_SSL_NO_PROTOCOLS_AVAILABLE');
+    assert.equal(classifyLegacyProbe('TLSv1', { error }), 'untestable');
+  });
+
+  it('servidor com TLS 1.0 mas SEM cifra em comum: falha de handshake real, que não prova recusa de versão → "untestable"', async () => {
+    const server = await startTlsServer(realLeaf(), {
+      minVersion: 'TLSv1',
+      maxVersion: 'TLSv1.1',
+      ciphers: 'ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0', // cifra que só existe a partir do TLS 1.2
+    });
+    const outcome = await legacyProbe(server, { legacyCiphers: true }).then(
+      (result) => ({ result }),
+      (error: unknown) => ({ error: error as TlsProbeError }),
+    );
+    assert.notEqual(classifyLegacyProbe('TLSv1', outcome), 'refused', JSON.stringify('error' in outcome ? outcome.error.code : outcome.result.protocol));
+    assert.equal(classifyLegacyProbe('TLSv1', outcome), 'untestable');
+  });
+
+  it('pelo runner: servidor TLS 1.0 sem cifra em comum deixa o item não verificado (nunca ok)', async () => {
+    const ca = localCa();
+    const server = await startTlsServer(realLeaf({ signedBy: signedByCa }), {
+      minVersion: 'TLSv1',
+      maxVersion: 'TLSv1.3',
+      ciphers: 'ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0',
+    });
+    const { byId } = await runReal(server, { ca: ca.pem });
+    assert.notEqual(byId('legacy').status, 'ok');
   });
 
   it('verify:false lê o certificado apresentado, sem confiar nele (authorized false)', async () => {
