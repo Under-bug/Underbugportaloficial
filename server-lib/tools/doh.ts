@@ -97,10 +97,14 @@ async function readBodyLimited(response: Response, signal: AbortSignal): Promise
   }
   const chunks: Uint8Array[] = [];
   let total = 0;
+  // Um `reader.read()` pendente não enxerga o sinal: ao abortar, cancelamos o leitor na hora (isso também
+  // encerra a leitura pendente). O listener é removido no finally.
+  signal.addEventListener('abort', stop, { once: true });
   try {
     for (;;) {
       if (signal.aborted) throw new Error('abort');
       const { done, value } = await reader.read();
+      if (signal.aborted) throw new Error('abort'); // o cancelamento fecha o stream: não é fim normal do corpo
       if (done) break;
       total += value.byteLength;
       if (total > MAX_BODY_BYTES) throw new Error('resposta grande demais');
@@ -109,6 +113,8 @@ async function readBodyLimited(response: Response, signal: AbortSignal): Promise
   } catch (error) {
     stop();
     throw error;
+  } finally {
+    signal.removeEventListener('abort', stop);
   }
   const bytes = new Uint8Array(total);
   let offset = 0;

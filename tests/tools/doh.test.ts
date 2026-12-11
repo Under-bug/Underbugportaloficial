@@ -208,7 +208,39 @@ describe('DoH: corpo limitado enquanto o stream é lido (64 KB, em bytes)', { ti
     setTimeout(() => controller.abort(), 40);
     await assert.rejects(pending, (error: unknown) => error instanceof DohError && error.reason === 'aborted');
     assert.equal(stalled.state.pulled, 2, 'leu o que já tinha chegado e parou');
+    assert.equal(stalled.state.cancelled, true, 'a leitura pendente foi cancelada pelo sinal');
     assert.equal(urls.length, 1, 'não tentou a reserva');
+  });
+
+  it('leitura pendente + abort externo: o leitor é cancelado na hora, sem esperar o fetch nem o tempo da fatia', async () => {
+    const stalled = countingStream({ chunkBytes: 512, stallAfter: 1 });
+    const urls: string[] = [];
+    const fetchFn: DohFetch = async (url) => {
+      urls.push(url);
+      return stalled.response(); // ignora o sinal: nada além do nosso código pode cancelar o stream
+    };
+    const query = createDohClient({ fetchFn, checkTimeoutMs: 60_000 });
+    const controller = new AbortController();
+    const pending = query('exemplo.com.br', 'A', controller.signal);
+    pending.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 30)); // o read() já está pendente
+    assert.equal(stalled.state.pulled, 1);
+    assert.equal(stalled.state.cancelled, false, 'ainda lendo');
+    controller.abort();
+    await assert.rejects(pending, (error: unknown) => error instanceof DohError && error.reason === 'aborted');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(stalled.state.cancelled, true, 'cancelado pelo abort, não por timeout');
+    assert.equal(urls.length, 1, 'abort externo não aciona a reserva');
+  });
+
+  it('timeout da fatia com leitura pendente também cancela o leitor e cai na reserva', async () => {
+    const stalled = countingStream({ chunkBytes: 512, stallAfter: 1 });
+    const fetchFn: DohFetch = async (url) =>
+      url.startsWith('https://1.1.1.1') ? stalled.response() : new Response(okJson(), { status: 200 });
+    const query = createDohClient({ fetchFn, checkTimeoutMs: 200, primaryShare: 0.5 });
+    const response = await query('exemplo.com.br', 'A', live());
+    assert.equal(response.provider, 'google');
+    assert.equal(stalled.state.cancelled, true);
   });
 });
 
