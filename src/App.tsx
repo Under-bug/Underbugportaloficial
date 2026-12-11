@@ -47,6 +47,15 @@ export default function App() {
     };
   }, [route.path]);
 
+  // Depois de navegar pelo roteador, o link clicado some da tela: leva o foco para o <main>.
+  // Não roda no carregamento inicial nem quando só o hash muda (ex.: "pular para o conteúdo").
+  const lastPathRef = React.useRef(route.path);
+  React.useEffect(() => {
+    if (lastPathRef.current === route.path) return;
+    lastPathRef.current = route.path;
+    document.getElementById('main-content-layout')?.focus({ preventScroll: true });
+  }, [route.path]);
+
   // A V2 é só escura: ignora a preferência antiga `underbug-theme=light` (a chave não é lida nem apagada).
   React.useEffect(() => {
     document.documentElement.classList.remove('light');

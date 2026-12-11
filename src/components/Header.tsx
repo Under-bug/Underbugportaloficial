@@ -36,7 +36,8 @@ export default function Header({ currentPath, onNavigate }: HeaderProps) {
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  // Menu móvel: foco no primeiro link ao abrir, Esc fecha e devolve o foco, Tab não sai do menu.
+  // Menu móvel (navegação inline, não modal): foco no primeiro link ao abrir e Esc fecha
+  // devolvendo o foco ao botão. Tab segue livre para o restante da página.
   useEffect(() => {
     if (!menuOpen) return;
 
@@ -47,23 +48,6 @@ export default function Header({ currentPath, onNavigate }: HeaderProps) {
         event.preventDefault();
         setMenuOpen(false);
         toggleRef.current?.focus();
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      const items = [
-        toggleRef.current,
-        ...Array.from(panelRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []),
-      ].filter((el): el is HTMLElement => el !== null);
-      if (items.length === 0) return;
-      const first = items[0];
-      const last = items[items.length - 1];
-      const active = document.activeElement;
-      if (event.shiftKey && active === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
       }
     };
 
