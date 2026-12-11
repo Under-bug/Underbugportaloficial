@@ -15,7 +15,13 @@ npm install
 
 ## Variáveis de ambiente
 
-Copie `.env.example` para `.env.local` (ou `.env`) e preencha. Arquivos `.env*` são ignorados pelo Git; **nunca versione chaves**.
+Copie `.env.example` para `.env` e preencha. O `server.ts` chama `dotenv.config()` sem caminho, então só o arquivo `.env` é carregado; um `.env.local` **não** é lido pelo servidor Express. Arquivos `.env*` são ignorados pelo Git; **nunca versione chaves**.
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Como o `.env.example` traz valores de exemplo (`MY_GEMINI_API_KEY`), troque `GEMINI_API_KEY` pela chave real ou apague a linha para usar as respostas locais.
 
 | Variável | Obrigatória | Uso |
 | --- | --- | --- |
@@ -38,10 +44,15 @@ Executa `server.ts` (Express + Vite em modo middleware) em <http://localhost:300
 
 ```powershell
 npm run build   # vite build (frontend em dist/) + bundle do servidor em dist/server.cjs
-npm start       # node dist/server.cjs
 ```
 
-`npm start` serve `dist/` como arquivos estáticos e a rota `/api/chat`. Defina `NODE_ENV=production` para o servidor usar o `dist/`; sem isso ele sobe o Vite em modo desenvolvimento.
+Para executar o build, no PowerShell:
+
+```powershell
+$env:NODE_ENV = "production"; npm start
+```
+
+`npm start` roda `node dist/server.cjs`, que serve `dist/` como arquivos estáticos e a rota `/api/chat` em <http://localhost:3000>. Sem `NODE_ENV=production`, esse mesmo servidor sobe o Vite em modo desenvolvimento. A variável vale só para a sessão atual do PowerShell; para voltar ao normal, use `Remove-Item Env:NODE_ENV`.
 
 ## Verificações
 
