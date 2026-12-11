@@ -13,8 +13,28 @@
   --color-brand-blue: var(--brand-blue);
   --color-brand-cyan: var(--brand-cyan);
   --color-brand-border: var(--brand-border);
-  
+  /* Alerta: usar só para ameaça ou erro (guia visual da V2). */
+  --color-brand-alert: var(--brand-alert);
+
   --animate-pulse-slow: pulse 4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+
+  /* Motion da V2. Todas são anuladas em prefers-reduced-motion (ver fim do bloco). */
+  --animate-impact-pulse: impact-pulse 1.4s ease-out both;
+  --animate-sweep: sweep 3s linear infinite;
+  --animate-feed-in: feed-in 500ms ease-out both;
+
+  @keyframes impact-pulse {
+    0% { transform: scale(0.6); opacity: 0.8; }
+    100% { transform: scale(2.4); opacity: 0; }
+  }
+  @keyframes sweep {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(100%); }
+  }
+  @keyframes feed-in {
+    0% { transform: translateY(-100%); opacity: 0; }
+    100% { transform: translateY(0); opacity: 1; }
+  }
 }
 
 :root {
@@ -28,6 +48,7 @@
   --brand-text: #FFFFFF;
   --brand-muted: #9CA3AF;
   --brand-glass: rgba(22, 27, 34, 0.85);
+  --brand-alert: #F87171;
 }
 
 :root.light {
@@ -255,3 +276,31 @@
   background: radial-gradient(circle at 50% 50%, rgba(0, 210, 255, 0.05) 0%, rgba(11, 12, 16, 0) 70%);
 }
 
+
+/* Hover da V2: sobe 4 px e a borda fica verde em 350 ms.
+   O elemento precisa ter largura de borda (ex.: classe `border`). */
+.hover-lift {
+  transition: transform 350ms ease-out, border-color 350ms ease-out;
+}
+.hover-lift:hover,
+.hover-lift:focus-visible {
+  transform: translateY(-4px);
+  border-color: var(--brand-green);
+}
+
+/* Acessibilidade: remove o movimento dos itens da V2.
+   Não mexe em foco, cor nem layout, então o uso continua igual. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-impact-pulse,
+  .animate-sweep,
+  .animate-feed-in {
+    animation: none;
+  }
+  .hover-lift {
+    transition: none;
+  }
+  .hover-lift:hover,
+  .hover-lift:focus-visible {
+    transform: none;
+  }
+}
