@@ -21,6 +21,8 @@ import { ServiceId } from './types';
 import SolucoesView from './views/SolucoesView';
 import PilarView from './views/PilarView';
 import { findPilar } from './solucoes';
+import ArtigoView from './views/ArtigoView';
+import { findArtigo } from './blog';
 import { useRouter, isProductionHost, SHELL_VIEWS, SHELL_PILARES } from './router';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -71,6 +73,8 @@ export default function App() {
     // Shells de desenvolvimento nunca aparecem no site de produção.
     const pilar = currentView === 'pilar' ? findPilar(route.param) : undefined;
     const isShellPilar = currentView === 'pilar' && (!pilar || SHELL_PILARES.includes(pilar.slug));
+    const artigo = currentView === 'artigo' ? findArtigo(route.param) : undefined;
+    if (artigo) return <ArtigoView artigo={artigo} navigateTo={navigateTo} />;
     if (SHELL_VIEWS.includes(currentView) || isShellPilar) {
       return isProductionHost(window.location.hostname)
         ? <NaoEncontradoView onNavigate={setCurrentView} />
@@ -103,7 +107,7 @@ export default function App() {
       case 'sobre':
         return <SobreView navigateTo={navigateTo} />;
       case 'conteudo':
-        return <ConteudoView onNavigate={setCurrentView} />;
+        return <ConteudoView navigateTo={navigateTo} />;
       case 'contato':
         return <ContatoView />;
       case 'parceiros':

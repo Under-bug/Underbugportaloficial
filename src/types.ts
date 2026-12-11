@@ -46,14 +46,3 @@ export interface FAQItem {
   question: string;
   answer: string;
 }
-
-export interface BlogPost {
-  id: string;
-  title: string;
-  excerpt: string;
-  category: 'vulnerabilidades' | 'cloud' | 'pentest' | 'edr' | 'compliance' | 'devsecops';
-  date: string;
-  readTime: string;
-  content: string;
-  author: string;
-}
