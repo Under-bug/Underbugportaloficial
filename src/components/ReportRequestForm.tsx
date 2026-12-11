@@ -1,6 +1,6 @@
 import { FormEvent, RefObject, useEffect, useRef, useState } from 'react';
 import type { ReportNotice } from '../config/report-notice';
-import { requestReport, revokeReport } from '../lib/reportClient';
+import { requestReport } from '../lib/reportClient';
 import type { ToolClientError, ToolId } from '../lib/toolsClient';
 import { formatCountdown, isRateLimited } from '../lib/toolsClient';
 import NavLink from './NavLink';
@@ -21,8 +21,7 @@ type Step =
   | { kind: 'form' }
   | { kind: 'sending' }
   | { kind: 'sent'; email: string }
-  | { kind: 'error'; error: ToolClientError }
-  | { kind: 'revoked' };
+  | { kind: 'error'; error: ToolClientError };
 
 const focusRing =
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-green';
@@ -34,7 +33,6 @@ const inputClass = `w-full bg-brand-bg border border-brand-border rounded-xl px-
  */
 export default function ReportRequestForm({ tool, target, notice, turnstileRef, hasTurnstile, navigateTo }: ReportRequestFormProps) {
   const [step, setStep] = useState<Step>({ kind: 'closed' });
-  const [mode, setMode] = useState<'send' | 'revoke'>('send');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [company, setCompany] = useState('');
@@ -46,7 +44,7 @@ export default function ReportRequestForm({ tool, target, notice, turnstileRef, 
 
   useEffect(() => () => abortRef.current?.abort(), []);
   useEffect(() => {
-    if (step.kind === 'form' || step.kind === 'sent' || step.kind === 'revoked') headingRef.current?.focus();
+    if (step.kind === 'form' || step.kind === 'sent') headingRef.current?.focus();
   }, [step.kind]);
   useEffect(() => {
     if (retryAt === null) return undefined;
@@ -99,25 +97,6 @@ export default function ReportRequestForm({ tool, target, notice, turnstileRef, 
     else setStep({ kind: 'sent', email: email.trim().toLowerCase() });
   }
 
-  async function submitRevoke(event: FormEvent) {
-    event.preventDefault();
-    if (step.kind === 'sending') return;
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setStep({ kind: 'sending' });
-    const turnstileToken = await token();
-    if (controller.signal.aborted) return;
-    if (turnstileToken === null) {
-      fail({ code: 'captcha_failed', status: 403, message: 'Não conseguimos confirmar que você não é um robô. Tente de novo.' });
-      return;
-    }
-    const outcome = await revokeReport({ email, turnstileToken, signal: controller.signal });
-    if (controller.signal.aborted) return;
-    if ('error' in outcome) fail(outcome.error);
-    else setStep({ kind: 'revoked' });
-  }
-
   if (step.kind === 'closed') {
     return (
       <div className="border-t border-brand-border pt-5">
@@ -139,33 +118,17 @@ export default function ReportRequestForm({ tool, target, notice, turnstileRef, 
           Pedido registrado
         </h3>
         <p className="text-[#D1D5DB]">Solicitamos o envio do relatório para {step.email}.</p>
-        <RevokeLink onClick={() => {
-          setMode('revoke');
-          setStep({ kind: 'form' });
-        }} />
       </div>
     );
   }
 
-  if (step.kind === 'revoked') {
-    return (
-      <div className="border-t border-brand-border pt-5 space-y-2" role="status">
-        <h3 ref={headingRef} tabIndex={-1} className="font-display font-bold text-lg text-white outline-none">
-          Revogação registrada
-        </h3>
-        <p className="text-[#D1D5DB]">Registramos a revogação da autorização para o e-mail informado.</p>
-      </div>
-    );
-  }
-
-  const revoking = mode === 'revoke';
   const sending = step.kind === 'sending';
   const blocked = remaining > 0;
 
   return (
     <div className="border-t border-brand-border pt-5 space-y-4">
       <h3 ref={headingRef} tabIndex={-1} className="font-display font-bold text-lg text-white outline-none">
-        {revoking ? 'Revogar autorização' : 'Receber o relatório completo por e-mail'}
+        Receber o relatório completo por e-mail
       </h3>
 
       {step.kind === 'error' && (
@@ -179,43 +142,6 @@ export default function ReportRequestForm({ tool, target, notice, turnstileRef, 
         </div>
       )}
 
-      {revoking ? (
-        <form onSubmit={submitRevoke} noValidate className="space-y-4">
-          <div className="space-y-1.5">
-            <label htmlFor="report-revoke-email" className="text-sm font-medium text-white">
-              E-mail
-            </label>
-            <input
-              id="report-revoke-email"
-              type="email"
-              inputMode="email"
-              autoComplete="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              className={inputClass}
-            />
-          </div>
-          <div className="flex flex-wrap gap-3">
-            <button
-              type="submit"
-              disabled={sending || blocked}
-              className={`px-6 py-3 rounded-lg bg-brand-green text-brand-bg font-semibold disabled:opacity-50 disabled:cursor-not-allowed ${focusRing}`}
-            >
-              {sending ? 'Registrando…' : blocked ? `Aguarde ${formatCountdown(remaining)}` : 'Revogar autorização'}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('send');
-                setStep({ kind: 'form' });
-              }}
-              className={`px-6 py-3 rounded-lg border border-brand-border text-white font-semibold ${focusRing}`}
-            >
-              Voltar
-            </button>
-          </div>
-        </form>
-      ) : (
         <form onSubmit={submit} noValidate className="space-y-4">
           <div className="space-y-1.5">
             <label htmlFor="report-name" className="text-sm font-medium text-white">
@@ -284,7 +210,6 @@ export default function ReportRequestForm({ tool, target, notice, turnstileRef, 
             <button
               type="button"
               onClick={() => {
-                setMode('send');
                 setStep({ kind: 'closed' });
               }}
               className={`px-6 py-3 rounded-lg border border-brand-border text-white font-semibold ${focusRing}`}
@@ -293,22 +218,7 @@ export default function ReportRequestForm({ tool, target, notice, turnstileRef, 
             </button>
           </div>
           {!consent && <p className="text-xs text-[#9CA3AF]">O botão de enviar só fica ativo depois de marcar a autorização acima.</p>}
-          <RevokeLink onClick={() => {
-          setMode('revoke');
-          setStep({ kind: 'form' });
-        }} />
         </form>
-      )}
     </div>
-  );
-}
-
-function RevokeLink({ onClick }: { onClick: () => void }) {
-  return (
-    <p>
-      <button type="button" onClick={onClick} className={`text-sm text-[#9CA3AF] underline underline-offset-4 hover:text-white ${focusRing}`}>
-        Revogar autorização já dada
-      </button>
-    </p>
   );
 }

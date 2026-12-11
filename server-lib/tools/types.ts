@@ -73,7 +73,8 @@ export type ToolErrorCode =
   | 'notice_outdated'
   | 'result_expired'
   | 'rate_limited_report'
-  | 'report_failed';
+  | 'report_failed'
+  | 'invalid_token';
 
 export interface ToolErrorBody {
   error: {
@@ -146,6 +147,7 @@ export const ERROR_CATALOG: Record<ToolErrorCode, { status: number; message: str
     status: 429,
     message: 'Você pediu relatórios demais em pouco tempo. Tente novamente mais tarde.',
   },
+  invalid_token: { status: 400, message: 'Este link de revogação é inválido, expirou ou já foi usado.' },
   report_failed: { status: 502, message: 'Não conseguimos enviar o relatório agora. Tente novamente mais tarde.' },
 };
 

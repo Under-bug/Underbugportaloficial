@@ -105,17 +105,19 @@ export async function requestReport(options: RequestReportOptions): Promise<Repo
 
 export interface RevokeReportOptions {
   email: string;
+  /** Token do link de revogação recebido no relatório (sem ele o servidor recusa). */
+  token: string;
   turnstileToken?: string;
   fetchFn?: typeof fetch;
   signal?: AbortSignal;
 }
 
-/** Registra a revogação da autorização para o e-mail informado. */
+/** Registra a revogação da autorização; o servidor só aceita com o token do link enviado no relatório. */
 export async function revokeReport(options: RevokeReportOptions): Promise<ReportOutcome> {
   const email = validateEmail(options.email);
   if (!email) return fail('invalid_lead', MESSAGES.email);
   return post(
-    { action: 'revoke', email, ...(options.turnstileToken ? { turnstileToken: options.turnstileToken } : {}) },
+    { action: 'revoke', email, token: options.token, ...(options.turnstileToken ? { turnstileToken: options.turnstileToken } : {}) },
     options.fetchFn ?? fetch,
     options.signal,
   );
@@ -129,4 +131,10 @@ export function parsePrefill(search: string): { tool: ToolId; target: string } |
   if (tool !== 'domain' && tool !== 'headers' && tool !== 'cert') return null;
   if (!target || target.length > 253 || !/^[A-Za-z0-9.\-]+$/.test(target)) return null;
   return { tool, target };
+}
+
+/** Token do link "revogar" do relatório (?revogar=<exp>.<nonce>.<assinatura>). Só valida o formato; quem confere é o servidor. */
+export function parseRevokeToken(search: string): string | null {
+  const token = new URLSearchParams(search).get('revogar');
+  return token && /^\d{10}\.[0-9a-f]{32}\.[0-9a-f]{64}$/.test(token) ? token : null;
 }

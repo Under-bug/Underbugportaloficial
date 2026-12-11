@@ -1,9 +1,10 @@
 import { FormEvent, ReactNode, RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import NavLink from '../components/NavLink';
 import ReportRequestForm from '../components/ReportRequestForm';
+import ReportRevokePanel from '../components/ReportRevokePanel';
 import TurnstileWidget, { TurnstileHandle } from '../components/TurnstileWidget';
 import { REPORT_NOTICE } from '../config/report-notice';
-import { isReportUiEnabled, parsePrefill } from '../lib/reportClient';
+import { isReportUiEnabled, parsePrefill, parseRevokeToken } from '../lib/reportClient';
 import {
   STATUS_INFO,
   TOOL_META,
@@ -66,6 +67,7 @@ function useNow(active: boolean, until?: number): number {
 
 export default function FerramentasView({ navigateTo }: FerramentasViewProps) {
   // Link "refazer" do e-mail: só pré-preenche (não executa o teste).
+  const [revokeToken] = useState(() => (typeof window === 'undefined' || !ENABLED_NOTICE ? null : parseRevokeToken(window.location.search)));
   const [prefill] = useState(() => (typeof window === 'undefined' ? null : parsePrefill(window.location.search)));
   const [activeTool, setActiveTool] = useState<ToolId>(prefill?.tool ?? 'domain');
   const [targets, setTargets] = useState<Record<ToolId, string>>({
@@ -187,6 +189,8 @@ export default function FerramentasView({ navigateTo }: FerramentasViewProps) {
           cada verificação, o que ele significa e como corrigir. Teste apenas sites seus ou que você tem autorização para verificar.
         </p>
       </section>
+
+      {revokeToken && <ReportRevokePanel token={revokeToken} turnstileRef={turnstileRef} hasTurnstile={!!TURNSTILE_SITE_KEY} />}
 
       <section className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6" aria-label="Teste agora">
         <div role="group" aria-label="Escolha a ferramenta" className="grid grid-cols-1 sm:grid-cols-3 gap-2">

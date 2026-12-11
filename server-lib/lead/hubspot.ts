@@ -25,8 +25,50 @@ export interface HubSpotAdapter {
 }
 
 const TIMEOUT_MS = 8000;
-/** Resultados de envio que o HubSpot documenta como não enviado. */
-const FAILED_SEND_RESULTS = new Set(['INVALID_TO_ADDRESS', 'PREVIOUSLY_BOUNCED', 'PREVIOUS_SPAM', 'PORTAL_SUSPENDED', 'MISSING_TEMPLATE_PROPERTIES']);
+/**
+ * Fail-closed: o único `sendResult` aceito é um dos dois que a documentação do HubSpot descreve como sucesso/fila
+ * (SENT = enviado; QUEUED = na fila, será enviado). Qualquer outro valor (falha documentada, desconhecido ou
+ * IDEMPOTENT_*) é tratado como falha: o relatório não é dado como enviado.
+ */
+const OK_SEND_RESULTS = new Set(['SENT', 'QUEUED']);
+/** O envio é assíncrono: PENDING/PROCESSING/COMPLETE são andamentos válidos; CANCELED ou ausente não. */
+const OK_SEND_STATUS = new Set(['PENDING', 'PROCESSING', 'COMPLETE']);
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function fail(reason: string): never {
+  console.error('lead: hubspot resposta inesperada:', reason); // motivo fixo: nunca e-mail, domínio nem corpo
+  throw new ToolError('report_failed');
+}
+
+/** Upsert em lote: só 200 com status COMPLETE, sem erros e com o único contato nos resultados. */
+export function assertUpsertConfirmed(status: number, json: unknown): void {
+  if (status !== 200) fail(status === 207 ? 'upsert parcial (207)' : 'upsert status');
+  if (!isObject(json)) fail('upsert sem corpo');
+  if (json.status !== 'COMPLETE') fail('upsert nao concluido');
+  if (Array.isArray(json.errors) ? json.errors.length > 0 : json.errors !== undefined && json.errors !== null) fail('upsert com erros');
+  if (typeof json.numErrors === 'number' && json.numErrors > 0) fail('upsert com erros');
+  const results = json.results;
+  if (!Array.isArray(results) || results.length !== 1) fail('upsert sem resultado');
+  const item = results[0];
+  if (!isObject(item) || (typeof item.id !== 'string' && typeof item.id !== 'number') || String(item.id) === '') fail('upsert sem id');
+}
+
+/** Envio transacional: 200 com statusId e status de andamento; sendResult, se vier, só SENT/QUEUED. */
+export function assertSendConfirmed(status: number, json: unknown): void {
+  if (status !== 200) fail('envio status');
+  if (!isObject(json)) fail('envio sem corpo');
+  if (typeof json.statusId !== 'string' || json.statusId === '') fail('envio sem statusId');
+  if (typeof json.status !== 'string' || !OK_SEND_STATUS.has(json.status)) fail('envio status ' + String(json.status).slice(0, 20));
+  if (json.sendResult !== undefined && json.sendResult !== null) {
+    if (typeof json.sendResult !== 'string' || !OK_SEND_RESULTS.has(json.sendResult)) {
+      fail('sendResult ' + String(json.sendResult).slice(0, 60));
+    }
+  }
+}
+
 
 /** Propriedades do CRM que precisam existir no HubSpot ANTES de ligar o recurso (criadas por quem administra a conta). */
 export const REQUIRED_CONTACT_PROPERTIES = [
@@ -89,10 +131,11 @@ export function createHubSpotAdapter(config: ReportConfig, fetchFn: FetchFn): Hu
       if (input.lastName) properties.lastname = input.lastName;
       if (input.company) properties.company = input.company;
       if (input.score !== null) properties.nota = input.score;
-      const { status } = await call(`/crm/objects/${config.apiVersion}/contacts/batch/upsert`, 'POST', {
+      const { status, json } = await call(`/crm/objects/${config.apiVersion}/contacts/batch/upsert`, 'POST', {
         inputs: [{ idProperty: 'email', id: input.email, properties }],
       });
-      check(status);
+      check(status); // 401/403/5xx etc. com a classificação própria
+      assertUpsertConfirmed(status, json);
     },
 
     async revokeConsent(email, at) {
@@ -111,7 +154,8 @@ export function createHubSpotAdapter(config: ReportConfig, fetchFn: FetchFn): Hu
         },
       );
       check(status, true);
-      return status !== 404;
+      if (status !== 200 && status !== 404) fail('revogacao status');
+      return status === 200;
     },
 
     async sendReportEmail(input) {
@@ -122,11 +166,7 @@ export function createHubSpotAdapter(config: ReportConfig, fetchFn: FetchFn): Hu
         customProperties: input.customProperties,
       });
       check(status);
-      const sendResult = (json as { sendResult?: unknown } | undefined)?.sendResult;
-      if (typeof sendResult === 'string' && FAILED_SEND_RESULTS.has(sendResult)) {
-        console.error('lead: hubspot sendResult', sendResult);
-        throw new ToolError('report_failed');
-      }
+      assertSendConfirmed(status, json);
     },
   };
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { REPORT_NOTICE, type ReportNotice } from '../../src/config/report-notice.js';
-import { isReportUiEnabled, parsePrefill, requestReport, revokeReport, usableNotice } from '../../src/lib/reportClient.js';
+import { isReportUiEnabled, parsePrefill, parseRevokeToken, requestReport, revokeReport, usableNotice } from '../../src/lib/reportClient.js';
 
 /** TEXTO DE TESTE: não é aviso real nem texto jurídico. */
 const NOTICE: ReportNotice = {
@@ -141,19 +141,30 @@ describe('requestReport', () => {
   });
 });
 
+const TOKEN = `${'1'.repeat(10)}.${'a'.repeat(32)}.${'b'.repeat(64)}`;
+
 describe('revokeReport', () => {
-  it('envia só action e e-mail normalizado', async () => {
+  it('envia action, e-mail normalizado e o token do link', async () => {
     const calls: Call[] = [];
-    const outcome = await revokeReport({ email: ' Maria@Exemplo.org ', fetchFn: fakeFetch(200, { ok: true }, calls) });
+    const outcome = await revokeReport({ email: ' Maria@Exemplo.org ', token: TOKEN, fetchFn: fakeFetch(200, { ok: true }, calls) });
     assert.deepEqual(outcome, { ok: true });
-    assert.deepEqual(JSON.parse(String(calls[0].init.body)), { action: 'revoke', email: 'maria@exemplo.org' });
+    assert.deepEqual(JSON.parse(String(calls[0].init.body)), { action: 'revoke', email: 'maria@exemplo.org', token: TOKEN });
   });
 
   it('e-mail inválido não chega ao servidor', async () => {
     const calls: Call[] = [];
-    const outcome = await revokeReport({ email: 'x', fetchFn: fakeFetch(200, { ok: true }, calls) });
+    const outcome = await revokeReport({ email: 'x', token: TOKEN, fetchFn: fakeFetch(200, { ok: true }, calls) });
     assert.equal(calls.length, 0);
     assert.ok('error' in outcome);
+  });
+});
+
+describe('token do link de revogação', () => {
+  it('aceita só o formato emitido pelo servidor', () => {
+    assert.equal(parseRevokeToken(`?revogar=${TOKEN}`), TOKEN);
+    for (const search of ['', '?revogar=', '?revogar=abc', `?revogar=${TOKEN}x`, `?revogar=${TOKEN.toUpperCase()}`, '?revogar=<script>']) {
+      assert.equal(parseRevokeToken(search), null, search);
+    }
   });
 });
 
@@ -180,6 +191,17 @@ describe('pré-preenchimento do link "refazer"', () => {
 describe('tela: o relatório nunca sai sozinho', () => {
   const read = (path: string) => readFileSync(path, 'utf8');
 
+  it('a revogação só aparece com o gate ligado e o token do link; só envia no submit, sempre com o token', () => {
+    const view = read('src/views/FerramentasView.tsx');
+    assert.match(view, /!ENABLED_NOTICE \? null : parseRevokeToken/);
+    assert.match(view, /revokeToken && <ReportRevokePanel token=\{revokeToken\}/);
+    const panel = read('src/components/ReportRevokePanel.tsx');
+    assert.equal((panel.match(/revokeReport\(/g) ?? []).length, 1);
+    assert.match(panel, /revokeReport\(\{ email, token,/);
+    assert.match(panel, /async function submit\(/);
+    assert.doesNotMatch(panel, /useEffect\([^)]*revokeReport/);
+  });
+
   it('a página só monta o formulário com o gate ligado e só dentro do painel de resultado concluído', () => {
     const view = read('src/views/FerramentasView.tsx');
     assert.match(view, /isReportUiEnabled\(import\.meta\.env\.VITE_REPORT_EMAIL_ENABLED, REPORT_NOTICE\)/);
@@ -187,13 +209,13 @@ describe('tela: o relatório nunca sai sozinho', () => {
     assert.doesNotMatch(view, /requestReport|revokeReport/, 'a página não envia nada por conta própria');
   });
 
-  it('o formulário: consentimento começa desmarcado, o envio só roda no submit e há revogação', () => {
+  it('o formulário: consentimento começa desmarcado e o envio só roda no submit', () => {
     const form = read('src/components/ReportRequestForm.tsx');
     assert.match(form, /useState\(false\)/);
     assert.equal((form.match(/requestReport\(/g) ?? []).length, 1);
     assert.match(form, /async function submit\(/);
     assert.match(form, /disabled=\{sending \|\| blocked \|\| !consent\}/);
-    assert.match(form, /Revogar autorização/);
+    assert.doesNotMatch(form, /revokeReport|Revogar autorização/, 'a revogação sem prova de controle não existe mais no formulário');
     assert.doesNotMatch(form, /useEffect\([^)]*requestReport/);
   });
 

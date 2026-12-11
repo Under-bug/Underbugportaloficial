@@ -10,6 +10,8 @@ export interface ReportConfig {
   emailId: number;
   /** Origem pública do site (https, sem caminho): usada no link de "refazer". Nunca vem do cabeçalho Host. */
   siteUrl: string;
+  /** Segredo (>= 32 caracteres) que assina os links de revogação enviados no e-mail do relatório. */
+  tokenSecret: string;
   /** Versão do aviso de privacidade/consentimento exibido; o cliente envia a versão que o visitante viu. */
   noticeVersion: string;
   /** Host da API do HubSpot (lista fechada). */
@@ -24,6 +26,7 @@ export const REPORT_ENV_VARS = [
   'HUBSPOT_REPORT_EMAIL_ID',
   'REPORT_SITE_URL',
   'REPORT_NOTICE_VERSION',
+  'REPORT_TOKEN_SECRET',
 ] as const;
 
 const HOSTS = ['api.hubapi.com', 'api-eu1.hubapi.com'] as const;
@@ -34,6 +37,8 @@ export function readReportConfig(env: NodeJS.ProcessEnv): ReportConfig | null {
   const token = env.HUBSPOT_ACCESS_TOKEN?.trim();
   const emailId = Number(env.HUBSPOT_REPORT_EMAIL_ID);
   const noticeVersion = env.REPORT_NOTICE_VERSION?.trim();
+  const tokenSecret = env.REPORT_TOKEN_SECRET?.trim();
+  if (!tokenSecret || tokenSecret.length < 32) return null;
   if (!token || !Number.isSafeInteger(emailId) || emailId <= 0 || !noticeVersion || noticeVersion.length > 40) return null;
 
   let siteUrl: string;
@@ -50,5 +55,5 @@ export function readReportConfig(env: NodeJS.ProcessEnv): ReportConfig | null {
   const apiVersion = env.HUBSPOT_API_VERSION?.trim() || '2026-09';
   if (!/^\d{4}-\d{2}$/.test(apiVersion)) return null;
 
-  return { token, emailId, siteUrl, noticeVersion, apiHost: host, apiVersion };
+  return { token, emailId, siteUrl, noticeVersion, tokenSecret, apiHost: host, apiVersion };
 }

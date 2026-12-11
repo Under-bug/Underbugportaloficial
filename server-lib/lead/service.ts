@@ -9,6 +9,7 @@ import type { ReportConfig } from './config.js';
 import { splitName, validateCompany, validateEmail, validateName } from './fields.js';
 import type { HubSpotAdapter } from './hubspot.js';
 import { buildReport } from './report.js';
+import { createRevokeToken, verifyRevokeToken } from './revoke-token.js';
 
 export const LEAD_LIMITS = { ipPerHour: 5, ipPerDay: 15, emailPerHour: 3 } as const;
 
@@ -128,7 +129,24 @@ export async function handleLeadRequest(deps: LeadDeps, request: LeadHttpRequest
     const at = deps.now().toISOString();
 
     if (action === 'revoke') {
+      // Sem token válido (assinado para ESTE e-mail, no prazo e ainda não usado) nada é alterado: quem só conhece o e-mail não revoga.
+      const verified = verifyRevokeToken(config.tokenSecret, email, body.token, deps.now().getTime());
+      if (!verified) throw new ToolError('invalid_token');
+      const usedKey = `rv:used:${verified.nonce}`;
+      let alreadyUsed: string | null;
+      try {
+        alreadyUsed = await store.get(usedKey);
+      } catch {
+        throw new ToolError('service_unavailable');
+      }
+      if (alreadyUsed) throw new ToolError('invalid_token');
       await hubspot.revokeConsent(email, at);
+      // Só marca como usado depois de o HubSpot confirmar: se falhar, a pessoa pode tentar de novo com o mesmo link.
+      try {
+        await store.set(usedKey, '1', verified.ttlSeconds);
+      } catch {
+        console.error('lead: falha ao marcar token usado');
+      }
       // Mesma resposta exista ou não o contato: não revela quem está cadastrado.
       return { status: 200, headers: { ...BASE_HEADERS }, body: { ok: true } };
     }
@@ -154,7 +172,8 @@ export async function handleLeadRequest(deps: LeadDeps, request: LeadHttpRequest
     const result = await readResult(store, tool, hostname);
     if (!result) throw new ToolError('result_expired');
 
-    const report = buildReport(result, name, config.siteUrl);
+    const revokeToken = createRevokeToken(config.tokenSecret, email, deps.now().getTime());
+    const report = buildReport(result, name, config.siteUrl, revokeToken);
     const { first, last } = splitName(name);
 
     await hubspot.upsertContact({

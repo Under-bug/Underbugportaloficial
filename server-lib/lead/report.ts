@@ -56,7 +56,7 @@ export function redoLink(siteUrl: string, tool: ToolId, target: string): string 
 }
 
 /** Monta o relatório completo (todas as verificações, evidência curta, explicação e correção) a partir do resultado já verificado. */
-export function buildReport(result: ToolResult, name: string, siteUrl: string): ReportContent {
+export function buildReport(result: ToolResult, name: string, siteUrl: string, revokeToken: string): ReportContent {
   const grade = result.score !== null && result.grade ? `${result.score}/100 (conceito ${result.grade})` : 'Sem nota (nada pôde ser verificado)';
   const alerts = alertLabels(result.checks);
   const link = redoLink(siteUrl, result.tool, result.target);
@@ -95,6 +95,7 @@ export function buildReport(result: ToolResult, name: string, siteUrl: string): 
       relatorio_texto: textParts.join('\n\n'),
       relatorio_html: `<ol>${htmlParts.join('')}</ol>`,
       link_refazer: link,
+      link_revogar: `${siteUrl}/ferramentas-gratis?revogar=${revokeToken}`,
     },
     crm: { tool: result.tool, target: result.target, score: result.score, alerts },
   };

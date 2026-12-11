@@ -7,8 +7,10 @@ import { readReportConfig, type ReportConfig } from '../../server-lib/lead/confi
 import { validateCompany, validateEmail, validateName } from '../../server-lib/lead/fields.js';
 import { createHubSpotAdapter, type ContactInput, type HubSpotAdapter } from '../../server-lib/lead/hubspot.js';
 import { createLeadHandler } from '../../server-lib/lead/http.js';
+import { createRevokeToken, REVOKE_TOKEN_TTL_SECONDS, verifyRevokeToken } from '../../server-lib/lead/revoke-token.js';
 import { buildReport, shortEvidence } from '../../server-lib/lead/report.js';
 import { handleLeadRequest, LEAD_LIMITS, type LeadDeps } from '../../server-lib/lead/service.js';
+import { ToolError } from '../../server-lib/tools/types.js';
 import { MemoryStore } from '../../server-lib/tools/store.js';
 import type { ToolCheck, ToolResult } from '../../server-lib/tools/types.js';
 
@@ -19,9 +21,12 @@ const CONFIG: ReportConfig = {
   emailId: 123456,
   siteUrl: SITE,
   noticeVersion: 'v-teste-1',
+  tokenSecret: 'segredo-de-teste-com-mais-de-32-caracteres-0123',
   apiHost: 'api.hubapi.com',
   apiVersion: '2026-09',
 };
+const UPSERT_OK = { status: 'COMPLETE', results: [{ id: '501', new: true, archived: false, properties: {}, createdAt: 'x', updatedAt: 'x' }] };
+const SEND_OK = { status: 'PENDING', statusId: 'status-de-teste-1' };
 const T0 = Date.parse('2026-12-01T12:00:00Z');
 const EMAIL = 'pessoa.teste@exemplo.org';
 const DOMAIN = 'exemplo-teste.com.br';
@@ -133,6 +138,7 @@ describe('lead: desligado por padrão e fail-closed', () => {
     HUBSPOT_REPORT_EMAIL_ID: '42',
     REPORT_SITE_URL: 'https://site.example',
     REPORT_NOTICE_VERSION: 'v1',
+    REPORT_TOKEN_SECRET: 'segredo-de-teste-com-mais-de-32-caracteres-0123',
   };
 
   it('configuração completa habilita', () => {
@@ -156,6 +162,8 @@ describe('lead: desligado por padrão e fail-closed', () => {
     ['site com caminho', { ...base, REPORT_SITE_URL: 'https://site.example/x' }],
     ['site com credenciais', { ...base, REPORT_SITE_URL: 'https://u:p@site.example' }],
     ['sem versão do aviso', { ...base, REPORT_NOTICE_VERSION: '' }],
+    ['sem segredo dos links de revogação', { ...base, REPORT_TOKEN_SECRET: undefined }],
+    ['segredo dos links curto demais', { ...base, REPORT_TOKEN_SECRET: 'curto' }],
     ['host da API fora da lista', { ...base, HUBSPOT_API_HOST: 'evil.example' }],
     ['versão da API malformada', { ...base, HUBSPOT_API_VERSION: '../x' }],
   ];
@@ -471,33 +479,115 @@ describe('lead: falhas do HubSpot', () => {
 
 // ------------------------------------------------------------------ revogação
 
-describe('lead: revogação', () => {
-  it('registra a revogação só com o e-mail; não precisa de resultado nem consentimento; não cria contato nem envia e-mail', async () => {
+describe('lead: revogação com prova de controle do e-mail', () => {
+  const tokenFor = (email = EMAIL, at = T0) => createRevokeToken(CONFIG.tokenSecret, email, at);
+  const revoke = (deps: LeadDeps, token: unknown, email = EMAIL, ip = '203.0.113.7') => send(deps, { action: 'revoke', email, token }, ip);
+
+  it('com o link válido do relatório: revoga; não precisa de resultado nem consentimento; não cria contato nem envia e-mail', async () => {
     const { deps, calls } = await setup();
-    const response = await send(deps, { action: 'revoke', email: EMAIL });
+    const response = await revoke(deps, tokenFor());
     assert.equal(response.status, 200);
     assert.deepEqual(response.body, { ok: true });
     assert.deepEqual(calls.order, ['revoke']);
     assert.deepEqual(calls.revoke[0], { email: EMAIL, at: new Date(T0).toISOString() });
   });
 
+  it('só com o e-mail (sem token): recusa e NÃO altera o contato de ninguém', async () => {
+    const { deps, calls } = await setup();
+    const response = await send(deps, { action: 'revoke', email: EMAIL });
+    assert.equal(response.status, 400);
+    assert.equal(codeOf(response), 'invalid_token');
+    assert.equal(calls.order.length, 0);
+  });
+
+  it('e-mail alheio: token emitido para outro e-mail não revoga este', async () => {
+    const { deps, calls } = await setup();
+    const response = await revoke(deps, tokenFor('outra.pessoa@exemplo.org'));
+    assert.equal(codeOf(response), 'invalid_token');
+    assert.equal(calls.order.length, 0);
+  });
+
+  it('token adulterado, malformado, vazio ou de outro segredo: recusa', async () => {
+    const good = tokenFor();
+    const [exp, nonce, sig] = good.split('.');
+    const bad: unknown[] = [
+      '', 'x', 123, null, undefined, { a: 1 },
+      `${Number(exp) + 99999}.${nonce}.${sig}`,
+      `${exp}.${'0'.repeat(32)}.${sig}`,
+      `${exp}.${nonce}.${'0'.repeat(64)}`,
+      createRevokeToken('outro-segredo-com-mais-de-32-caracteres-9999', EMAIL, T0),
+      good + 'a',
+    ];
+    let calls = 0;
+    for (const token of bad) {
+      const fresh = await setup(); // limites por e-mail/IP: um contexto novo para cada tentativa
+      assert.equal(codeOf(await revoke(fresh.deps, token)), 'invalid_token', String(token));
+      calls += fresh.calls.order.length;
+    }
+    assert.equal(calls, 0);
+  });
+
+  it('token expirado: recusa; no último segundo ainda vale', async () => {
+    const { deps, calls } = await setup({ now: () => new Date(T0 + (REVOKE_TOKEN_TTL_SECONDS + 5) * 1000) });
+    assert.equal(codeOf(await revoke(deps, tokenFor())), 'invalid_token');
+    assert.equal(calls.order.length, 0);
+    const edge = await setup({ now: () => new Date(T0 + (REVOKE_TOKEN_TTL_SECONDS - 5) * 1000) });
+    assert.equal((await revoke(edge.deps, tokenFor())).status, 200);
+  });
+
+  it('token já usado: a segunda tentativa é recusada e não toca no HubSpot de novo', async () => {
+    const { deps, calls } = await setup();
+    const token = tokenFor();
+    assert.equal((await revoke(deps, token)).status, 200);
+    assert.equal(codeOf(await revoke(deps, token, EMAIL, '203.0.113.8')), 'invalid_token');
+    assert.equal(calls.revoke.length, 1);
+  });
+
+  it('falha do HubSpot não queima o link: dá para tentar de novo', async () => {
+    let attempts = 0;
+    const { deps, calls } = await setup({}, {
+      async revokeConsent(email, at) {
+        attempts += 1;
+        if (attempts === 1) throw new ToolError('report_failed');
+        calls.revoke.push({ email, at });
+        return true;
+      },
+    });
+    const token = tokenFor();
+    assert.equal(codeOf(await revoke(deps, token)), 'report_failed');
+    assert.equal((await revoke(deps, token, EMAIL, '203.0.113.9')).status, 200);
+    assert.equal(calls.revoke.length, 1);
+  });
+
   it('mesma resposta exista ou não o contato (sem enumeração de cadastrados)', async () => {
     const existing = await setup();
     const none = fakeHubspot({}, false);
     const missing = await setup({ hubspot: none.adapter });
-    const a = await send(existing.deps, { action: 'revoke', email: EMAIL });
-    const b = await send(missing.deps, { action: 'revoke', email: EMAIL });
+    const a = await revoke(existing.deps, tokenFor());
+    const b = await revoke(missing.deps, tokenFor());
     assert.deepEqual(a, b);
   });
 
-  it('e-mail inválido: 400; limites e Turnstile valem também para revogar', async () => {
+  it('e-mail inválido: 400; Turnstile e limites valem também para revogar', async () => {
     const { deps, calls } = await setup({ turnstileSecret: 'segredo-de-teste' });
-    assert.equal(codeOf(await send(deps, { action: 'revoke', email: EMAIL })), 'captcha_required');
+    assert.equal(codeOf(await revoke(deps, tokenFor())), 'captcha_required');
     const open = await setup();
-    assert.equal(codeOf(await send(open.deps, { action: 'revoke', email: 'ruim' })), 'invalid_lead');
+    assert.equal(codeOf(await revoke(open.deps, tokenFor(), 'ruim')), 'invalid_lead');
     assert.equal(calls.order.length + open.calls.order.length, 0);
-    for (let i = 0; i < LEAD_LIMITS.emailPerHour; i += 1) await send(open.deps, { action: 'revoke', email: EMAIL }, `192.0.2.${i + 1}`);
-    assert.equal((await send(open.deps, { action: 'revoke', email: EMAIL }, '192.0.2.99')).status, 429);
+    for (let i = 0; i < LEAD_LIMITS.emailPerHour; i += 1) await revoke(open.deps, 'x', EMAIL, `192.0.2.${i + 1}`);
+    assert.equal((await revoke(open.deps, tokenFor(), EMAIL, '192.0.2.99')).status, 429);
+  });
+
+  it('o relatório enviado leva o link de revogação válido só para o e-mail do pedido, sem o e-mail na URL', async () => {
+    const { deps, calls } = await setup();
+    assert.equal((await send(deps, payload())).status, 200);
+    const link = calls.send[0].customProperties.link_revogar;
+    assert.ok(link.startsWith(`${SITE}/ferramentas-gratis?revogar=`));
+    assert.equal(link.includes('@'), false);
+    assert.equal(link.includes(encodeURIComponent(EMAIL)), false);
+    const token = link.split('revogar=')[1];
+    assert.ok(verifyRevokeToken(CONFIG.tokenSecret, EMAIL, token, T0));
+    assert.equal(verifyRevokeToken(CONFIG.tokenSecret, 'outra@exemplo.org', token, T0), null);
   });
 });
 
@@ -533,7 +623,7 @@ describe('adaptador HubSpot (fetch falso, sem rede)', () => {
   };
 
   it('upsert: endpoint em lote por e-mail, Bearer, sem seguir redirecionamento, só as propriedades necessárias', async () => {
-    const { adapter, seen } = adapterWith(() => json(200, { results: [] }));
+    const { adapter, seen } = adapterWith(() => json(200, UPSERT_OK));
     await adapter.upsertContact(contact);
     assert.equal(seen[0].url, 'https://api.hubapi.com/crm/objects/2026-09/contacts/batch/upsert');
     assert.equal(seen[0].init.method, 'POST');
@@ -559,7 +649,7 @@ describe('adaptador HubSpot (fetch falso, sem rede)', () => {
   });
 
   it('upsert sem nota não envia "nota"; sem sobrenome/empresa não envia esses campos', async () => {
-    const { adapter, seen } = adapterWith(() => json(200));
+    const { adapter, seen } = adapterWith(() => json(200, UPSERT_OK));
     await adapter.upsertContact({ ...contact, score: null, lastName: undefined, company: undefined });
     const props = JSON.parse(String(seen[0].init.body)).inputs[0].properties;
     assert.equal('nota' in props, false);
@@ -581,7 +671,7 @@ describe('adaptador HubSpot (fetch falso, sem rede)', () => {
   });
 
   it('e-mail transacional: template, destinatário, sendId e variáveis; sem corpo livre', async () => {
-    const { adapter, seen } = adapterWith(() => json(200, { status: 'PENDING' }));
+    const { adapter, seen } = adapterWith(() => json(200, SEND_OK));
     await adapter.sendReportEmail({ email: EMAIL, sendId: 'abc', customProperties: { dominio: DOMAIN } });
     assert.equal(seen[0].url, 'https://api.hubapi.com/marketing/transactional/2026-09/single-email/send');
     const body = JSON.parse(String(seen[0].init.body));
@@ -594,7 +684,7 @@ describe('adaptador HubSpot (fetch falso, sem rede)', () => {
     const seen: string[] = [];
     const adapter = createHubSpotAdapter({ ...CONFIG, apiHost: 'api-eu1.hubapi.com' }, async (url) => {
       seen.push(url);
-      return json(200);
+      return json(200, UPSERT_OK);
     });
     await adapter.upsertContact(contact);
     assert.ok(seen[0].startsWith('https://api-eu1.hubapi.com/'));
@@ -623,6 +713,102 @@ describe('adaptador HubSpot (fetch falso, sem rede)', () => {
       for (const secret of [EMAIL, DOMAIN, CONFIG.token]) assert.equal(text.includes(secret), false);
     });
   }
+
+  describe('respostas do HubSpot só valem se confirmarem sucesso completo (fail-closed)', () => {
+    const silent = async (fn: () => Promise<unknown>, rejects: (e: { code?: string }) => boolean) => {
+      const original = console.error;
+      console.error = () => undefined;
+      try {
+        await assert.rejects(fn(), rejects);
+      } finally {
+        console.error = original;
+      }
+    };
+    const failed = (error: { code?: string }) => error.code === 'report_failed';
+    const upsert = (response: Response) => adapterWith(() => response).adapter.upsertContact(contact);
+    const sendMail = (response: Response) => adapterWith(() => response).adapter.sendReportEmail({ email: EMAIL, sendId: 'a', customProperties: {} });
+    const raw = (status: number, text: string) => new Response(text, { status });
+
+    const badUpserts: [string, Response][] = [
+      ['207 com erro por item', json(207, { ...UPSERT_OK, status: 'COMPLETE', numErrors: 1, errors: [{ status: 'error', category: 'VALIDATION_ERROR', message: 'x' }] })],
+      ['207 sem erros declarados', json(207, UPSERT_OK)],
+      ['200 com errors', json(200, { ...UPSERT_OK, errors: [{ message: 'x' }] })],
+      ['200 com numErrors', json(200, { ...UPSERT_OK, numErrors: 2 })],
+      ['corpo vazio', raw(200, '')],
+      ['corpo que não é JSON', raw(200, 'ok')],
+      ['JSON que não é objeto', json(200, [1])],
+      ['objeto vazio', json(200, {})],
+      ['sem results', json(200, { status: 'COMPLETE' })],
+      ['results vazio', json(200, { status: 'COMPLETE', results: [] })],
+      ['mais de um resultado', json(200, { status: 'COMPLETE', results: [{ id: '1' }, { id: '2' }] })],
+      ['resultado sem id', json(200, { status: 'COMPLETE', results: [{}] })],
+      ['status PENDING', json(200, { ...UPSERT_OK, status: 'PENDING' })],
+      ['status PROCESSING', json(200, { ...UPSERT_OK, status: 'PROCESSING' })],
+      ['status CANCELED', json(200, { ...UPSERT_OK, status: 'CANCELED' })],
+      ['sem status', json(200, { results: UPSERT_OK.results })],
+      ['201 (não documentado)', json(201, UPSERT_OK)],
+      ['204 sem corpo', new Response(null, { status: 204 })],
+    ];
+    for (const [name, response] of badUpserts) {
+      it(`contato: ${name} → report_failed`, async () => {
+        await silent(() => upsert(response), failed);
+      });
+    }
+
+    it('contato: 200 COMPLETE com o resultado confirmado é aceito', async () => {
+      await upsert(json(200, UPSERT_OK));
+      await upsert(json(200, { ...UPSERT_OK, results: [{ id: 501 }], errors: [], numErrors: 0 }));
+    });
+
+    it('upsert recusado impede o envio do e-mail (serviço)', async () => {
+      const { deps, calls } = await setup({}, {
+        async upsertContact() {
+          throw new ToolError('report_failed');
+        },
+      });
+      assert.equal(codeOf(await send(deps, payload())), 'report_failed');
+      assert.equal(calls.send.length, 0);
+    });
+
+    const badSends: [string, Response][] = [
+      ['corpo vazio', raw(200, '')],
+      ['não é JSON', raw(200, 'ok')],
+      ['objeto vazio', json(200, {})],
+      ['sem statusId', json(200, { status: 'PENDING' })],
+      ['statusId vazio', json(200, { status: 'PENDING', statusId: '' })],
+      ['sem status', json(200, { statusId: 'x' })],
+      ['status CANCELED', json(200, { statusId: 'x', status: 'CANCELED' })],
+      ['status desconhecido', json(200, { statusId: 'x', status: 'OUTRO' })],
+      ['sendResult desconhecido', json(200, { ...SEND_OK, sendResult: 'VALOR_NOVO' })],
+      ['sendResult de tipo errado', json(200, { ...SEND_OK, sendResult: 1 })],
+      ['sendResult IDEMPOTENT_FAIL', json(200, { ...SEND_OK, sendResult: 'IDEMPOTENT_FAIL' })],
+      ['sendResult IDEMPOTENT_IGNORE', json(200, { ...SEND_OK, sendResult: 'IDEMPOTENT_IGNORE' })],
+      ['sendResult em minúsculas', json(200, { ...SEND_OK, sendResult: 'sent' })],
+      ['202 (não documentado)', json(202, SEND_OK)],
+      ['204 sem corpo', new Response(null, { status: 204 })],
+    ];
+    for (const [name, response] of badSends) {
+      it(`envio: ${name} → report_failed`, async () => {
+        await silent(() => sendMail(response), failed);
+      });
+    }
+
+    for (const sendResult of ['ADDRESS_OPTED_OUT', 'BLOCKED_ADDRESS', 'THROTTLED', 'UNDELIVERABLE', 'EMAIL_DISABLED', 'TEMPLATE_RENDER_EXCEPTION', 'VALIDATION_FAILED', 'PORTAL_OVER_LIMIT']) {
+      it(`envio: sendResult ${sendResult} → report_failed`, async () => {
+        await silent(() => sendMail(json(200, { ...SEND_OK, sendResult })), failed);
+      });
+    }
+
+    it('envio: PENDING/PROCESSING/COMPLETE com statusId e sendResult ausente, SENT ou QUEUED são aceitos', async () => {
+      for (const status of ['PENDING', 'PROCESSING', 'COMPLETE']) await sendMail(json(200, { status, statusId: 's1' }));
+      for (const sendResult of ['SENT', 'QUEUED']) await sendMail(json(200, { ...SEND_OK, sendResult }));
+    });
+
+    it('revogação: só 200 confirma; 204/202 viram report_failed; 404 = contato inexistente', async () => {
+      await silent(() => adapterWith(() => json(202)).adapter.revokeConsent(EMAIL, 'x'), failed);
+      await silent(() => adapterWith(() => new Response(null, { status: 204 })).adapter.revokeConsent(EMAIL, 'x'), failed);
+    });
+  });
 
   it('falha de rede e timeout viram report_failed', async () => {
     const adapter = createHubSpotAdapter(CONFIG, async () => {
@@ -657,7 +843,7 @@ describe('adaptador HubSpot (fetch falso, sem rede)', () => {
 
 describe('relatório: conteúdo', () => {
   it('inclui todas as verificações, com status, evidência, explicação e correção', () => {
-    const { customProperties } = buildReport(RESULT, 'Maria', SITE);
+    const { customProperties } = buildReport(RESULT, 'Maria', SITE, 'tok');
     for (const item of RESULT.checks) {
       assert.ok(customProperties.relatorio_texto.includes(item.label));
       assert.ok(customProperties.relatorio_html.includes(item.label));
@@ -668,7 +854,7 @@ describe('relatório: conteúdo', () => {
 
   it('escapa HTML em nome, evidência e textos (nada do alvo vira marcação)', () => {
     const hostile = { ...RESULT, checks: [check('x', 'fail', { label: '<img src=x onerror=1>', evidence: '"><script>alert(1)</script>', explanation: '<b>a</b>', fix: "' onmouseover='x" })] };
-    const { customProperties } = buildReport(hostile, '<i>Maria</i>', SITE);
+    const { customProperties } = buildReport(hostile, '<i>Maria</i>', SITE, 'tok');
     assert.equal(customProperties.relatorio_html.includes('<script>'), false);
     assert.equal(customProperties.relatorio_html.includes('<img'), false);
     assert.equal(customProperties.relatorio_html.includes('<b>'), false);
@@ -684,13 +870,13 @@ describe('relatório: conteúdo', () => {
   });
 
   it('o link de refazer usa só o site configurado e codifica o domínio', () => {
-    const { customProperties } = buildReport({ ...RESULT, target: 'a-b.com.br' }, 'Maria', 'https://site.example');
+    const { customProperties } = buildReport({ ...RESULT, target: 'a-b.com.br' }, 'Maria', 'https://site.example', 'tok');
     assert.equal(customProperties.link_refazer, 'https://site.example/ferramentas-gratis?ferramenta=domain&dominio=a-b.com.br');
   });
 
   it('só exporta as variáveis esperadas (nada de IP, token nem dados do visitante além do nome)', () => {
-    const { customProperties } = buildReport(RESULT, 'Maria', SITE);
-    assert.deepEqual(Object.keys(customProperties).sort(), ['dominio', 'ferramenta', 'itens_em_alerta', 'link_refazer', 'nome', 'nota', 'relatorio_html', 'relatorio_texto', 'verificado_em']);
+    const { customProperties } = buildReport(RESULT, 'Maria', SITE, 'tok');
+    assert.deepEqual(Object.keys(customProperties).sort(), ['dominio', 'ferramenta', 'itens_em_alerta', 'link_refazer', 'link_revogar', 'nome', 'nota', 'relatorio_html', 'relatorio_texto', 'verificado_em']);
     assert.ok(!JSON.stringify(customProperties).includes(EMAIL));
   });
 });
