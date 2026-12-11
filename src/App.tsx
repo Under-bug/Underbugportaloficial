@@ -24,11 +24,6 @@ export default function App() {
   const selectedPlatformId: PlatformId = route.platformId ?? 'secmaturity';
   const selectedServiceId: ServiceId = route.serviceId ?? 'pentest';
   const [scrollProgress, setScrollProgress] = useState(0);
-  
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    const saved = localStorage.getItem('underbug-theme');
-    return saved === 'light' ? 'light' : 'dark';
-  });
 
   React.useEffect(() => {
     const handleScroll = () => {
@@ -52,15 +47,19 @@ export default function App() {
     };
   }, [route.path]);
 
+  // Depois de navegar pelo roteador, o link clicado some da tela: leva o foco para o <main>.
+  // Não roda no carregamento inicial nem quando só o hash muda (ex.: "pular para o conteúdo").
+  const lastPathRef = React.useRef(route.path);
   React.useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'light') {
-      root.classList.add('light');
-    } else {
-      root.classList.remove('light');
-    }
-    localStorage.setItem('underbug-theme', theme);
-  }, [theme]);
+    if (lastPathRef.current === route.path) return;
+    lastPathRef.current = route.path;
+    document.getElementById('main-content-layout')?.focus({ preventScroll: true });
+  }, [route.path]);
+
+  // A V2 é só escura: ignora a preferência antiga `underbug-theme=light` (a chave não é lida nem apagada).
+  React.useEffect(() => {
+    document.documentElement.classList.remove('light');
+  }, []);
 
   const handleNavigateToPlatform = (id: PlatformId) => navigateTo(platformPath(id));
 
@@ -128,19 +127,19 @@ export default function App() {
       />
       
       {/* 2. Global Navbar */}
-      <Header 
-        currentView={currentView} 
-        onNavigate={setCurrentView} 
-        onSelectService={handleNavigateToService} 
-        theme={theme}
-        onChangeTheme={setTheme}
-      />
+      <a
+        href="#main-content-layout"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[110] focus:px-4 focus:py-2 focus:rounded-lg focus:bg-brand-green focus:text-brand-bg focus:font-semibold"
+      >
+        Pular para o conteúdo
+      </a>
+      <Header currentPath={route.path} onNavigate={navigateTo} />
 
       {/* Spacer padding for fixed navbar layout clearance */}
       <div className="pt-2" />
 
       {/* 3. Main View Render Area with Framer Motion transitions */}
-      <main className="flex-grow w-full relative z-10" id="main-content-layout">
+      <main className="flex-grow w-full relative z-10 focus:outline-none" id="main-content-layout" tabIndex={-1}>
         <AnimatePresence mode="wait">
           <motion.div
             key={route.path}
@@ -156,7 +155,7 @@ export default function App() {
       </main>
 
       {/* 4. Global Footer */}
-      <Footer onNavigate={setCurrentView} />
+      <Footer currentPath={route.path} onNavigate={navigateTo} />
     </div>
   );
 }
