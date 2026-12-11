@@ -1,18 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
-import { TURNSTILE_SCRIPT_URL } from '../lib/toolsClient';
-
-interface TurnstileApi {
-  render(container: HTMLElement, options: Record<string, unknown>): string;
-  execute(widgetId: string): void;
-  reset(widgetId: string): void;
-  remove(widgetId: string): void;
-}
-
-declare global {
-  interface Window {
-    turnstile?: TurnstileApi;
-  }
-}
+import { browserTurnstileLoader, TurnstileApi } from '../lib/turnstileLoader';
 
 export interface TurnstileHandle {
   /** Pede um token novo (cada token vale para um único teste). Rejeita se a verificação falhar. */
@@ -23,27 +10,7 @@ interface TurnstileWidgetProps {
   siteKey: string;
 }
 
-let scriptPromise: Promise<TurnstileApi> | null = null;
-
-function loadTurnstile(): Promise<TurnstileApi> {
-  if (window.turnstile) return Promise.resolve(window.turnstile);
-  if (!scriptPromise) {
-    scriptPromise = new Promise<TurnstileApi>((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = TURNSTILE_SCRIPT_URL;
-      script.async = true;
-      script.defer = true;
-      script.onload = () => (window.turnstile ? resolve(window.turnstile) : reject(new Error('turnstile_unavailable')));
-      script.onerror = () => {
-        scriptPromise = null;
-        script.remove();
-        reject(new Error('turnstile_script_failed'));
-      };
-      document.head.appendChild(script);
-    });
-  }
-  return scriptPromise;
-}
+const loadTurnstile = (): Promise<TurnstileApi> => browserTurnstileLoader.load();
 
 /**
  * Cloudflare Turnstile em modo "execute" e aparência "interaction-only": o desafio roda a cada teste
@@ -83,7 +50,8 @@ const TurnstileWidget = forwardRef<TurnstileHandle, TurnstileWidgetProps>(functi
       cancelled = true;
       pendingRef.current?.reject(new Error('turnstile_unmounted'));
       pendingRef.current = null;
-      if (widgetIdRef.current && window.turnstile) window.turnstile.remove(widgetIdRef.current);
+      const widgetId = widgetIdRef.current;
+      if (widgetId) void loadTurnstile().then((api) => api.remove(widgetId)).catch(() => undefined);
       widgetIdRef.current = null;
     };
   }, [siteKey]);

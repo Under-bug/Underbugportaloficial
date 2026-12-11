@@ -12,8 +12,10 @@ import {
   parseToolResult,
   runTool,
   safeInternalHref,
-  sortChecks,
+  startClock,
 } from '../../src/lib/toolsClient.js';
+import { createTurnstileLoader } from '../../src/lib/turnstileLoader.js';
+import type { ScriptEnv, TurnstileApi } from '../../src/lib/turnstileLoader.js';
 import type { ToolCheck, ToolClientError, ToolOutcome, ToolResult } from '../../src/lib/toolsClient.js';
 
 function expectError(outcome: ToolOutcome): ToolClientError {
@@ -192,25 +194,6 @@ describe('parseToolResult', () => {
 describe('apresentação', () => {
   const check = (id: string, status: ToolCheck['status']): ToolCheck => ({ id, label: id, status, weight: 1, evidence: '', explanation: '' });
 
-  it('o que precisa de ação aparece primeiro e a ordem original é mantida dentro do mesmo status', () => {
-    const sorted = sortChecks([
-      check('a', 'ok'),
-      check('b', 'info'),
-      check('c', 'fail'),
-      check('d', 'not_verified'),
-      check('e', 'weak'),
-      check('f', 'fail'),
-      check('g', 'partial'),
-    ]).map((item) => item.id);
-    assert.deepEqual(sorted, ['c', 'f', 'e', 'g', 'd', 'a', 'b']);
-  });
-
-  it('sortChecks não altera a lista original', () => {
-    const original = [check('a', 'ok'), check('b', 'fail')];
-    sortChecks(original);
-    assert.deepEqual(original.map((item) => item.id), ['a', 'b']);
-  });
-
   it('CTA só vale para caminho interno', () => {
     assert.equal(safeInternalHref('/contato'), '/contato');
     assert.equal(safeInternalHref('/pacotes/empresa-protegida'), '/pacotes/empresa-protegida');
@@ -259,6 +242,10 @@ describe('página de ferramentas: trava de regressão', () => {
     }
   });
 
+  it('a tela mostra os checks na ordem recebida da API (sem reordenar)', () => {
+    assert.doesNotMatch(read('src/views/FerramentasView.tsx'), /\.sort\(|sortChecks/);
+  });
+
   it('a tela chama a API pelo cliente e não faz fetch direto', () => {
     const view = read('src/views/FerramentasView.tsx');
     assert.match(view, /runTool\(/);
@@ -278,5 +265,117 @@ describe('página de ferramentas: trava de regressão', () => {
 
   it('o script do Turnstile vem do domínio liberado na CSP', () => {
     assert.match(read('src/lib/toolsClient.ts'), /https:\/\/challenges\.cloudflare\.com\/turnstile\/v0\/api\.js/);
+  });
+});
+
+describe('startClock (contagem do 429 sem loop permanente)', () => {
+  function fakeEnv(startAt: number) {
+    let now = startAt;
+    let nextId = 1;
+    const active = new Map<number, () => void>();
+    return {
+      env: {
+        now: () => now,
+        setInterval: (fn: () => void) => {
+          const id = nextId++;
+          active.set(id, fn);
+          return id;
+        },
+        clearInterval: (id: number) => void active.delete(id),
+      },
+      tick(ms = 1000) {
+        now += ms;
+        [...active.values()].forEach((fn) => fn());
+      },
+      activeCount: () => active.size,
+    };
+  }
+
+  it('desliga o timer ao chegar no prazo', () => {
+    const clock = fakeEnv(0);
+    const ticks: number[] = [];
+    startClock((now) => ticks.push(now), 3000, clock.env);
+    clock.tick();
+    clock.tick();
+    assert.equal(clock.activeCount(), 1);
+    clock.tick();
+    assert.equal(clock.activeCount(), 0, 'timer deve parar quando now >= until');
+    clock.tick();
+    assert.deepEqual(ticks, [1000, 2000, 3000]);
+  });
+
+  it('o stop devolvido limpa o timer e é idempotente', () => {
+    const clock = fakeEnv(0);
+    const stop = startClock(() => undefined, undefined, clock.env);
+    assert.equal(clock.activeCount(), 1);
+    stop();
+    stop();
+    assert.equal(clock.activeCount(), 0);
+  });
+
+  it('sem prazo (tempo decorrido) segue até ser parado', () => {
+    const clock = fakeEnv(0);
+    startClock(() => undefined, undefined, clock.env);
+    for (let i = 0; i < 5; i += 1) clock.tick();
+    assert.equal(clock.activeCount(), 1);
+  });
+});
+
+describe('createTurnstileLoader (nova tentativa após falha)', () => {
+  function fakeScriptEnv() {
+    const state = {
+      api: undefined as TurnstileApi | undefined,
+      appended: [] as { src: string; removed: boolean; load(): void; error(): void }[],
+    };
+    const env: ScriptEnv = {
+      getTurnstile: () => state.api,
+      appendScript(src, onLoad, onError) {
+        const entry = { src, removed: false, load: onLoad, error: onError };
+        state.appended.push(entry);
+        return { remove: () => void (entry.removed = true) };
+      },
+    };
+    return { state, env };
+  }
+  const api = {} as TurnstileApi;
+
+  it('onload sem window.turnstile rejeita, remove o script e permite nova tentativa', async () => {
+    const { state, env } = fakeScriptEnv();
+    const loader = createTurnstileLoader(env);
+    const first = loader.load();
+    state.appended[0].load();
+    await assert.rejects(first, /turnstile_unavailable/);
+    assert.equal(state.appended[0].removed, true);
+
+    const second = loader.load();
+    assert.equal(state.appended.length, 2, 'deve inserir um novo script');
+    state.api = api;
+    state.appended[1].load();
+    assert.equal(await second, api);
+  });
+
+  it('erro de rede no script também remove e permite nova tentativa', async () => {
+    const { state, env } = fakeScriptEnv();
+    const loader = createTurnstileLoader(env);
+    const first = loader.load();
+    state.appended[0].error();
+    await assert.rejects(first, /turnstile_script_failed/);
+    assert.equal(state.appended[0].removed, true);
+    void loader.load().catch(() => undefined);
+    assert.equal(state.appended.length, 2);
+  });
+
+  it('chamadas simultâneas compartilham um único script; com a API pronta nada é inserido', async () => {
+    const { state, env } = fakeScriptEnv();
+    const loader = createTurnstileLoader(env);
+    const a = loader.load();
+    const b = loader.load();
+    assert.equal(state.appended.length, 1);
+    state.api = api;
+    state.appended[0].load();
+    assert.equal(await a, api);
+    assert.equal(await b, api);
+    assert.equal(await loader.load(), api);
+    assert.equal(state.appended.length, 1);
   });
 });

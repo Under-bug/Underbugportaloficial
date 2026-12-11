@@ -178,16 +178,6 @@ export const STATUS_INFO: Record<CheckStatus, StatusInfo> = {
   info: { label: 'Informativo', symbol: 'i', className: 'text-brand-cyan border-brand-cyan/40 bg-brand-cyan/10' },
 };
 
-/** Ordem de exibição: o que precisa de ação aparece primeiro. */
-const STATUS_ORDER: Record<CheckStatus, number> = { fail: 0, weak: 1, partial: 2, not_verified: 3, ok: 4, info: 5 };
-
-export function sortChecks(checks: readonly ToolCheck[]): ToolCheck[] {
-  return checks
-    .map((check, index) => ({ check, index }))
-    .sort((a, b) => STATUS_ORDER[a.check.status] - STATUS_ORDER[b.check.status] || a.index - b.index)
-    .map(({ check }) => check);
-}
-
 export function gradeClass(grade: Grade): string {
   if (grade === 'A' || grade === 'B') return 'text-brand-green border-brand-green/40';
   if (grade === 'C') return 'text-yellow-400 border-yellow-400/40';
@@ -232,4 +222,30 @@ export function normalizeSiteKey(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return /^[0-9A-Za-z_-]{8,64}$/.test(trimmed) ? trimmed : null;
+}
+
+export interface ClockEnv {
+  now(): number;
+  setInterval(fn: () => void, ms: number): number;
+  clearInterval(id: number): void;
+}
+
+/**
+ * Relógio de 1 s para o tempo decorrido e para a contagem regressiva do 429.
+ * Com `until`, o timer se desliga sozinho ao chegar no prazo (sem loop permanente).
+ */
+export function startClock(onTick: (now: number) => void, until: number | undefined, env: ClockEnv): () => void {
+  let id: number | null = null;
+  const stop = () => {
+    if (id !== null) {
+      env.clearInterval(id);
+      id = null;
+    }
+  };
+  id = env.setInterval(() => {
+    const now = env.now();
+    onTick(now);
+    if (until !== undefined && now >= until) stop();
+  }, 1000);
+  return stop;
 }

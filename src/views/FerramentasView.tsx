@@ -15,8 +15,8 @@ import {
   isRetryable,
   normalizeSiteKey,
   runTool,
+  startClock,
   safeInternalHref,
-  sortChecks,
 } from '../lib/toolsClient';
 
 interface FerramentasViewProps {
@@ -41,14 +41,17 @@ const TURNSTILE_SITE_KEY = normalizeSiteKey(import.meta.env.VITE_TURNSTILE_SITE_
 const focusRing =
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-green';
 
-function useNow(active: boolean): number {
+function useNow(active: boolean, until?: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return undefined;
     setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [active]);
+    return startClock(setNow, until, {
+      now: () => Date.now(),
+      setInterval: (fn, ms) => window.setInterval(fn, ms),
+      clearInterval: (id) => window.clearInterval(id),
+    });
+  }, [active, until]);
   return now;
 }
 
@@ -68,7 +71,8 @@ export default function FerramentasView({ navigateTo }: FerramentasViewProps) {
 
   const meta = TOOL_META[activeTool];
   const phase = phases[activeTool];
-  const now = useNow(phase.kind === 'loading' || (phase.kind === 'error' && phase.retryAt !== undefined));
+  const retryAt = phase.kind === 'error' ? phase.retryAt : undefined;
+  const now = useNow(phase.kind === 'loading' || (retryAt !== undefined && Date.now() < retryAt), retryAt);
 
   useEffect(() => {
     const previousTitle = document.title;
@@ -344,7 +348,8 @@ interface ResultPanelProps {
 }
 
 function ResultPanel({ result, headingRef, navigateTo, onRetry, disabled }: ResultPanelProps) {
-  const checks = useMemo(() => sortChecks(result.checks), [result.checks]);
+  // Mesma ordem em que a API devolveu os checks (a ordem das etapas do servidor).
+  const checks = result.checks;
   const labelById = useMemo(() => new Map(result.checks.map((check) => [check.id, check.label])), [result.checks]);
   const time = formatCheckedAt(result.checkedAt);
   const ctaHref = result.cta ? safeInternalHref(result.cta.href) : null;
