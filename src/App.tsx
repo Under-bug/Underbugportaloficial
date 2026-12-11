@@ -101,7 +101,7 @@ export default function App() {
           />
         );
       case 'sobre':
-        return <SobreView onNavigate={setCurrentView} />;
+        return <SobreView navigateTo={navigateTo} />;
       case 'conteudo':
         return <ConteudoView onNavigate={setCurrentView} />;
       case 'contato':
