@@ -13,6 +13,7 @@ import ParceirosView from './views/ParceirosView';
 import CarreiraView from './views/CarreiraView';
 import FerramentasView from './views/FerramentasView';
 import NaoEncontradoView from './views/NaoEncontradoView';
+import ErroView from './views/ErroView';
 import EmDesenvolvimentoView from './views/EmDesenvolvimentoView';
 import { PlatformId, ServiceId } from './types';
 import { useRouter, platformPath, servicePath, isProductionHost, SHELL_VIEWS } from './router';
@@ -71,6 +72,12 @@ export default function App() {
       return isProductionHost(window.location.hostname)
         ? <NaoEncontradoView onNavigate={setCurrentView} />
         : <EmDesenvolvimentoView path={route.path} onNavigate={setCurrentView} />;
+    }
+    // Páginas de erro (/erro/:codigo) são só para o Preview: em produção viram 404.
+    if (currentView === 'erro' && route.errorCode) {
+      return isProductionHost(window.location.hostname)
+        ? <NaoEncontradoView onNavigate={setCurrentView} />
+        : <ErroView codigo={route.errorCode} onNavigate={setCurrentView} />;
     }
     switch (currentView) {
       case 'home':
